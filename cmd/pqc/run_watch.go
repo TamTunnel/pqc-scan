@@ -297,7 +297,7 @@ func runWatch(args []string) int {
 			AgilityComponents: watch.ComponentsOf(stored.Agility),
 			AlertHistory:      []watch.AlertHistoryEntry{},
 		}
-		if err := watch.WriteAlerts(stateDir, activeReg.Version, feedDate, nil, nil, stderr); err != nil {
+		if err := watch.WriteAlerts(stateDir, activeReg.Version, feedDate, nil, nil, nil, stderr); err != nil {
 			fmt.Fprintf(stderr, "pqc watch: %v\n", err)
 			return 1
 		}
@@ -621,7 +621,16 @@ func runWatch(args []string) int {
 	if partial != nil {
 		preserve = &watch.PreserveSpan{From: partial.From, To: partial.To}
 	}
-	if err := watch.WriteAlerts(stateDir, activeReg.Version, feedDate, newAlerts, preserve, stderr); err != nil {
+	// The span merge corroborates prior alerts against the
+	// state's history (m1, judge r11): a phantom planted in
+	// alerts.json alone must not be carried into the new
+	// version's file. preserve != nil implies a state (the gap
+	// path requires a recorded transition), but guard anyway.
+	var history []watch.AlertHistoryEntry
+	if state != nil {
+		history = state.AlertHistory
+	}
+	if err := watch.WriteAlerts(stateDir, activeReg.Version, feedDate, newAlerts, preserve, history, stderr); err != nil {
 		fmt.Fprintf(stderr, "pqc watch: %v\n", err)
 		return 1
 	}
@@ -1289,7 +1298,7 @@ func newVerificationGapAlert(activeReg *registry.Registry, feedDate string, part
 	if len(onRecord) == 0 {
 		detail = fmt.Sprintf("verification gap: %s was not checked against signed material (only the previous feed's hash survives, not its bytes); 0 alert(s) currently on record for that step — a weakening in that step, if any, is not currently recorded in the alert artifact; re-scan under the current registry to fully verify, or delete the state directory to re-establish a baseline", gapSpan(partial))
 	} else {
-		detail = fmt.Sprintf("verification gap: %s was not checked against signed material (only the previous feed's hash survives, not its bytes); %d alert(s) on record in the alert history for that step: %s — the weakening in that step was already raised; re-scan under the current registry to fully verify, or delete the state directory to re-establish a baseline", gapSpan(partial), len(onRecord), strings.Join(onRecord, "; "))
+		detail = fmt.Sprintf("verification gap: %s was not checked against signed material (only the previous feed's hash survives, not its bytes); %d alert(s) currently on record for that step: %s — the weakening in that step was already raised; re-scan under the current registry to fully verify, or delete the state directory to re-establish a baseline", gapSpan(partial), len(onRecord), strings.Join(onRecord, "; "))
 	}
 	a, err := watch.NewAlert(watch.AlertVerificationGap, watch.SeverityAction, activeReg.Version, feedDate,
 		[]string{}, "", agilityTotal, agilityTotal,
