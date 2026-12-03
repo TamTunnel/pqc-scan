@@ -23,122 +23,38 @@ import (
 
 // --- Mosca ---
 
-// RegistryDate returns the date a registry's schedule is stated as
-// of: the feed manifest date when present, else the latest
-// schedule_announced / confidence_date across entries. Empty when
-// the registry carries no date at all.
-func RegistryDate(reg *model.Registry) string {
-	if reg == nil {
-		return ""
-	}
-	if reg.Feed != nil && reg.Feed.Date != "" {
-		return reg.Feed.Date
-	}
-	latest := ""
-	for _, e := range reg.Algorithms {
-		for _, d := range []string{e.ScheduleAnnounced, e.ConfidenceDate} {
-			if d > latest {
-				latest = d
-			}
-		}
-	}
-	return latest
-}
-
-// parseDate parses a YYYY-MM-DD registry date at UTC midnight.
-func parseDate(s string) (time.Time, bool) {
-	t, err := time.Parse("2006-01-02", s)
-	return t, err == nil
-}
-
-// coveragePhrase states honestly how the Dec 30, 2026 NIST documents
-// cover an algorithm: named explicitly, or covered only by category
-// wording (X25519 and secp256k1 are named nowhere in the primary
-// documents — claiming NIST named them would be exactly the
-// overstatement this tool exists to avoid).
-func coveragePhrase(entry model.AlgorithmEntry) string {
-	switch entry.Coverage {
-	case "named":
-		return "named in the Dec 30, 2026 NIST schedule"
-	case "category":
-		// The prime-field category phrase is true of exactly two
-		// algorithms. A registry (ours or a user's) that stamps
-		// coverage: category on DH, ECDH, X448 or an UNKNOWN-* must
-		// not make the scorer claim prime-field-curve coverage for
-		// a finite-field group, a generic/unknown curve, or an
-		// unidentified key (judge v1.4 must-fix 1).
-		if model.IsPrimeFieldCategoryCovered(entry.ID) {
-			return "category-covered by the Dec 30 wording (prime-field curves other than P-384/P-521), not named in the primary documents"
-		}
-	}
-	return ""
-}
-
-// carveoutPhrase states the hybrid/dual carveout for a finding role:
-// disallowance ends standalone new use, not use as one component of
-// an approved hybrid or dual signature. X25519MLKEM768 stays
-// legitimate.
-func carveoutPhrase(f model.Finding) string {
-	switch f.Role {
-	case "key-establishment":
-		return "a classical component may remain one input to an approved hybrid (e.g. X25519MLKEM768 stays legitimate); standalone new key establishment is what ends"
-	case "signature":
-		return "a classical component may remain one component of a dual signature; standalone new signatures are what end (verifying old signatures is legacy use)"
-	}
-	return ""
-}
-
-const guidancePhrase = "NIST dates bind federal systems; for the private sector this is guidance, not a mandate (force arrives via contracts, auditors, FIPS-validated products and PCI DSS 12.3.3)"
-
-// Mosca scores each finding as of the registry's own date (see
-// RegistryDate), falling back to today for a dateless registry.
-// Anchoring to the registry date — not the wall clock — is what
-// makes a stored scan re-score to identical Mosca values under its
-// own registry on any later day (watch verification depends on it);
-// cmd/pqc passes the scan's scored-at date via MoscaAt for fresh
-// scans so countdowns are as of the scan.
-func Mosca(findings []model.Finding, reg *model.Registry, dataLifetimeY, migrationY int) []model.MoscaScore {
-	asOf := time.Now().UTC()
-	if d, ok := parseDate(RegistryDate(reg)); ok {
-		asOf = d
-	}
-	return MoscaAt(findings, reg, dataLifetimeY, migrationY, asOf)
-}
-
-// MoscaAt is Mosca with an explicit scored-at date.
+// Mosca scores each finding's quantum risk.
 //
-// Rules, in order. The scorer consumes the registry entry's own
-// deprecated_after / disallowed_after dates (v1.4) — there are no
-// hardcoded 2030/2035 deadlines left:
+//	risk = f(data lifetime, migration effort, deadline)
 //
-//   - status broken: high/urgent — classically broken, migrate now.
-//   - status disallowed, or scored-at past disallowed_after:
-//     high/urgent — disallowed for new use; legacy verify only.
-//   - status deprecated, or scored-at past deprecated_after:
-//     high/urgent. This is the status-flip trap fix: flipping a
-//     sub-384 entry quantum-vulnerable -> deprecated (Dec 30, 2026:
-//     deprecated now, disallowed for new use after 2027-12-31)
-//     RAISES severity to urgent/high, never drops it to medium.
-//   - status quantum-vulnerable with schedule dates (e.g. RSA and
-//     P-384/P-521/Ed448: deprecated after 2028-12-31, disallowed
-//     after 2032-12-31): high when the data horizon (scored-at +
-//     lifetime + migration) crosses the deprecated or disallowed
-//     date; medium when migration alone is 3+ years; else low.
-//   - quantum-vulnerable with no schedule dates in the registry:
-//     medium — the registry states no deadline, review manually.
-//   - status weak: medium (high when the horizon crosses a stated
-//     disallowance date).
-//   - status watch / degraded: medium.
+// The deadline is always one of the IR 8547 dates (2030 deprecation,
+// 2035 disallowance) — never a predicted CRQC date. The horizon is the
+// year by which the data must stay safe: current year + data lifetime +
+// migration effort. Rules, in order:
+//
+//   - status broken: high — classically broken, migrate now; the quantum
+//     timeline is not the binding constraint.
+//   - status weak: medium — classically weak, migrate now.
+//   - status quantum-vulnerable: high if the horizon crosses 2030
+//     (deadline "2030") or 2035 (deadline "2035"); medium if the
+//     migration effort alone is 3+ years (it eats most of the remaining
+//     window to 2030) even though the horizon stays inside 2030;
+//     otherwise low.
+//   - status watch / degraded: medium — the algorithm itself is under a
+//     cloud, regardless of the horizon.
 //   - status approved / sound: low.
-//   - algorithm not in the registry: medium — unknown, review.
+//   - algorithm not in the registry: medium — unknown, review manually.
 //
-// Every schedule-bearing score carries DeprecatedAfter,
-// DisallowedAfter, DaysToDisallowance (from scored-at), Coverage
-// (named|category) and a reason stating the guidance-not-mandate
-// scope and the hybrid/dual carveout where the role has one.
-func MoscaAt(findings []model.Finding, reg *model.Registry, dataLifetimeY, migrationY int, asOf time.Time) []model.MoscaScore {
-	asOf = time.Date(asOf.Year(), asOf.Month(), asOf.Day(), 0, 0, 0, 0, time.UTC)
-	horizon := asOf.AddDate(dataLifetimeY+migrationY, 0, 0)
+// Residual risk: when the finding's primary replacement (its first
+// registry replacement candidate) has confidence medium/low, or status
+// watch, or when the finding has no replacement in the registry at all,
+// ResidualRisk is set to "<risk> exposure, high replacement uncertainty".
+// A low Mosca risk with a low-confidence replacement is reported as
+// "low exposure, high replacement uncertainty" — two numbers, not one —
+// and is never hidden.
+func Mosca(findings []model.Finding, reg *model.Registry, dataLifetimeY, migrationY int) []model.MoscaScore {
+	now := time.Now().Year()
+	horizonEnd := now + dataLifetimeY + migrationY
 	out := make([]model.MoscaScore, 0, len(findings))
 	for _, f := range findings {
 		entry, ok := registry.Lookup(reg, f.Algorithm)
@@ -150,100 +66,36 @@ func MoscaAt(findings []model.Finding, reg *model.Registry, dataLifetimeY, migra
 			FindingID:     f.ID,
 			DataLifetimeY: dataLifetimeY,
 			MigrationY:    migrationY,
+			Deadline:      "2030",
 		}
-		dep, hasDep := parseDate(entry.DeprecatedAfter)
-		dis, hasDis := parseDate(entry.DisallowedAfter)
-		if ok {
-			s.DeprecatedAfter = entry.DeprecatedAfter
-			s.DisallowedAfter = entry.DisallowedAfter
-			s.Coverage = entry.Coverage
-			if s.Coverage == "category" && !model.IsPrimeFieldCategoryCovered(entry.ID) {
-				s.Coverage = "" // never stamp prime-field category on DH/ECDH/X448/UNKNOWN-*
-			}
-			if hasDis {
-				days := int(dis.Sub(asOf).Hours() / 24)
-				s.DaysToDisallowance = &days
-			}
-		}
-		pastDep := hasDep && asOf.After(dep)
-		pastDis := hasDis && asOf.After(dis)
-		sched := ""
-		if ok && (hasDep || hasDis) {
-			parts := []string{}
-			if hasDep {
-				parts = append(parts, "deprecated after "+entry.DeprecatedAfter)
-			}
-			if hasDis {
-				parts = append(parts, "disallowed for new use after "+entry.DisallowedAfter)
-			}
-			sched = strings.Join(parts, ", ")
-			if cp := coveragePhrase(entry); cp != "" {
-				sched += " (" + cp + ")"
-			}
-		}
-		tail := ""
-		if sched != "" {
-			tail = "; " + guidancePhrase
-			if cv := carveoutPhrase(f); cv != "" {
-				tail += "; " + cv
-			}
-		}
-		switch {
-		case status == "broken":
-			s.Risk, s.Urgency = "high", "urgent"
-			s.Deadline = entry.DisallowedAfter
-			s.Reason = fmt.Sprintf("%s is classically broken — migrate now regardless of the quantum timeline%s", displayID(f, entry, ok), tail)
-		case status == "disallowed" || pastDis:
-			s.Risk, s.Urgency = "high", "urgent"
-			s.Deadline = entry.DisallowedAfter
-			s.Reason = fmt.Sprintf("URGENT: %s is disallowed for new use (%s); verifying/recomputing already-protected data is legacy use only%s", displayID(f, entry, ok), sched, tail)
-		case status == "deprecated" || pastDep:
-			s.Risk, s.Urgency = "high", "urgent"
-			s.Deadline = entry.DisallowedAfter
-			if s.Deadline == "" {
-				s.Deadline = entry.DeprecatedAfter
-			}
-			countdown := ""
-			if s.DaysToDisallowance != nil {
-				countdown = fmt.Sprintf(" — %d days to disallowance", *s.DaysToDisallowance)
-			}
-			s.Reason = fmt.Sprintf("URGENT: %s is deprecated now (%s)%s; migrate before disallowance%s", displayID(f, entry, ok), sched, countdown, tail)
-		case status == "quantum-vulnerable":
+		switch status {
+		case "broken":
+			s.Risk = "high"
+			s.Reason = fmt.Sprintf("%s is classically broken — migrate now regardless of the quantum timeline", displayID(f, entry, ok))
+		case "weak":
+			s.Risk = "medium"
+			s.Reason = fmt.Sprintf("%s is classically weak — migrate now; the quantum timeline is not the binding constraint", displayID(f, entry, ok))
+		case "quantum-vulnerable":
 			switch {
-			case !hasDep && !hasDis:
-				s.Risk = "medium"
-				s.Reason = fmt.Sprintf("%s is quantum-vulnerable but the registry states no deprecation/disallowance schedule for it — review manually", displayID(f, entry, ok))
-			case hasDis && horizon.After(dis):
+			case horizonEnd > 2035:
 				s.Risk = "high"
-				s.Deadline = entry.DisallowedAfter
-				s.Reason = fmt.Sprintf("data lifetime %dy + migration %dy: data must stay safe until %s, past the %s disallowance date (%s)%s", dataLifetimeY, migrationY, horizon.Format("2006-01-02"), entry.DisallowedAfter, sched, tail)
-			case hasDep && horizon.After(dep):
+				s.Deadline = "2035"
+				s.Reason = fmt.Sprintf("data lifetime %dy + migration %dy: data must stay safe until %d, past the 2035 disallowance deadline (IR 8547)", dataLifetimeY, migrationY, horizonEnd)
+			case horizonEnd > 2030:
 				s.Risk = "high"
-				s.Deadline = entry.DeprecatedAfter
-				s.Reason = fmt.Sprintf("data lifetime %dy + migration %dy: data must stay safe until %s, past the %s deprecation date (%s)%s", dataLifetimeY, migrationY, horizon.Format("2006-01-02"), entry.DeprecatedAfter, sched, tail)
+				s.Deadline = "2030"
+				s.Reason = fmt.Sprintf("data lifetime %dy + migration %dy: data must stay safe until %d, past the 2030 deprecation deadline (IR 8547)", dataLifetimeY, migrationY, horizonEnd)
 			case migrationY >= 3:
 				s.Risk = "medium"
-				s.Deadline = entry.DisallowedAfter
-				s.Reason = fmt.Sprintf("data lifetime %dy + migration %dy: horizon %s is inside the schedule (%s), but a %d-year migration eats most of the remaining window%s", dataLifetimeY, migrationY, horizon.Format("2006-01-02"), sched, migrationY, tail)
+				s.Reason = fmt.Sprintf("data lifetime %dy + migration %dy: data must stay safe until %d, inside the 2030 deadline, but a %d-year migration eats most of the remaining window", dataLifetimeY, migrationY, horizonEnd, migrationY)
 			default:
 				s.Risk = "low"
-				s.Deadline = entry.DisallowedAfter
-				s.Reason = fmt.Sprintf("data lifetime %dy + migration %dy: horizon %s is inside the schedule (%s) with a short exposure window%s", dataLifetimeY, migrationY, horizon.Format("2006-01-02"), sched, tail)
+				s.Reason = fmt.Sprintf("data lifetime %dy + migration %dy: data must stay safe until %d, inside the 2030 deadline with a short exposure window", dataLifetimeY, migrationY, horizonEnd)
 			}
-		case status == "weak":
-			if hasDis && horizon.After(dis) {
-				s.Risk = "high"
-				s.Deadline = entry.DisallowedAfter
-				s.Reason = fmt.Sprintf("%s is classically weak and the horizon %s crosses its %s disallowance date (%s) — migrate now%s", displayID(f, entry, ok), horizon.Format("2006-01-02"), entry.DisallowedAfter, sched, tail)
-			} else {
-				s.Risk = "medium"
-				s.Deadline = entry.DisallowedAfter
-				s.Reason = fmt.Sprintf("%s is classically weak — migrate now; the quantum timeline is not the binding constraint%s", displayID(f, entry, ok), tail)
-			}
-		case status == "watch" || status == "degraded":
+		case "watch", "degraded":
 			s.Risk = "medium"
 			s.Reason = fmt.Sprintf("%s has registry status %q — the algorithm itself is under a cloud, regardless of the horizon", displayID(f, entry, ok), status)
-		case status == "approved" || status == "sound":
+		case "approved", "sound":
 			s.Risk = "low"
 			s.Reason = fmt.Sprintf("%s has registry status %q — no quantum-vulnerable exposure", displayID(f, entry, ok), status)
 		default:
@@ -276,7 +128,7 @@ func residualRisk(f model.Finding, entry model.AlgorithmEntry, ok bool, reg *mod
 	if len(entry.ReplacementCandidates) == 0 {
 		// Only an uncertainty when the finding actually needs replacing.
 		switch entry.Status {
-		case "quantum-vulnerable", "weak", "broken", "watch", "degraded", "deprecated", "disallowed":
+		case "quantum-vulnerable", "weak", "broken", "watch", "degraded":
 			return risk + " exposure, high replacement uncertainty (no replacement in registry)"
 		}
 		return ""
@@ -317,20 +169,18 @@ func displayID(f model.Finding, entry model.AlgorithmEntry, ok bool) string {
 //
 // A system fully migrated to a single family with no hybrid and no
 // fallback scores below 60 on agility even though its Mosca risk is low:
-// that inversion is the point. An empty inventory scores 0 with Reason
-// "no crypto found — agility not applicable": there is no crypto to be
-// agile about, and a middling 50 for a vacuously clean repo would be
-// quoted as if it meant something (judge r2 m11).
+// that inversion is the point. Empty findings score 50 with Reason
+// "no crypto found — agility unknown", never 100.
 func Agility(findings []model.Finding, probes []model.ProbeResult, reg *model.Registry) model.AgilityScore {
 	if len(findings) == 0 {
 		return model.AgilityScore{
-			Total:               0,
-			FamilyConcentration: 0,
-			HybridCoverage:      0,
-			FallbackPresence:    0,
-			SwapPath:            0,
-			VendorHSMLock:       0,
-			Reason:              "no crypto found — agility not applicable (no findings to measure)",
+			Total:               50,
+			FamilyConcentration: 12,
+			HybridCoverage:      12,
+			FallbackPresence:    10,
+			SwapPath:            10,
+			VendorHSMLock:       6,
+			Reason:              fmt.Sprintf("no crypto found — agility unknown; family_concentration 12/25: no findings to measure; hybrid_coverage 12/25: no findings to measure (%d probe(s) ignored); fallback_presence 10/20: no findings to measure; swap_path 10/20: no findings to measure; vendor_hsm_lock 6/10: no findings to measure", len(probes)),
 		}
 	}
 
@@ -347,19 +197,8 @@ func Agility(findings []model.Finding, probes []model.ProbeResult, reg *model.Re
 	if total > 100 {
 		total = 100
 	}
-	capped := false
-	if hasVulnerableFinding(findings, reg) && total > 40 {
-		// A repo carrying quantum-vulnerable crypto must not score
-		// high on agility, however diverse its inventory looks (judge
-		// M8): the number is what gets quoted in a meeting.
-		total = 40
-		capped = true
-	}
 	reason := fmt.Sprintf("family_concentration %d/25: %s; hybrid_coverage %d/25: %s; fallback_presence %d/20: %s; swap_path %d/20: %s; vendor_hsm_lock %d/10: %s",
 		famScore, famReason, hybScore, hybReason, fbScore, fbReason, swapScore, swapReason, lockScore, lockReason)
-	if capped {
-		reason += "; total capped at 40: quantum-vulnerable/deprecated/disallowed findings are present"
-	}
 	return model.AgilityScore{
 		Total:               total,
 		FamilyConcentration: famScore,
@@ -369,48 +208,6 @@ func Agility(findings []model.Finding, probes []model.ProbeResult, reg *model.Re
 		VendorHSMLock:       lockScore,
 		Reason:              reason,
 	}
-}
-
-// isVulnerableStatus reports whether a registry status marks an
-// algorithm as something that must be migrated away from.
-func isVulnerableStatus(status string) bool {
-	switch status {
-	case "quantum-vulnerable", "weak", "broken", "degraded", "deprecated", "disallowed":
-		return true
-	}
-	return false
-}
-
-// findingStatus resolves a finding's status from the registry first,
-// then from the finding's own Status field.
-func findingStatus(f model.Finding, reg *model.Registry) string {
-	if e, ok := registry.Lookup(reg, f.Algorithm); ok && e.Status != "" {
-		return e.Status
-	}
-	return f.Status
-}
-
-// hasVulnerableFinding reports whether any finding is vulnerable.
-func hasVulnerableFinding(findings []model.Finding, reg *model.Registry) bool {
-	for _, f := range findings {
-		if isVulnerableStatus(findingStatus(f, reg)) {
-			return true
-		}
-	}
-	return false
-}
-
-// countableForDiversity reports whether a finding may earn family
-// diversity credit. A quantum-vulnerable finding must not: counting it
-// would reward a repo for *adding* vulnerable crypto to a pure
-// single-family repo (judge M8 — RSA-2048 added to pure ML-KEM raised
-// agility 30 -> 63). Findings of unknown family are likewise not
-// diversity — they are unmeasured, not diverse.
-func countableForDiversity(f model.Finding, reg *model.Registry) bool {
-	if isVulnerableStatus(findingStatus(f, reg)) {
-		return false
-	}
-	return findingFamily(f, reg) != "unknown"
 }
 
 // findingFamily resolves a finding's family from the registry, falling
@@ -427,17 +224,12 @@ func findingFamily(f model.Finding, reg *model.Registry) string {
 
 // roleShare returns the largest family's share (0..1) within one role
 // group, plus the dominant family name. Empty group: share 0, name "".
-// Only countable findings (see countableForDiversity) are measured:
-// vulnerable findings do not earn diversity credit (judge M8).
 func roleShare(findings []model.Finding, role string, reg *model.Registry) (float64, string) {
 	counts := map[string]int{}
 	order := []string{}
 	total := 0
 	for _, f := range findings {
 		if f.Role != role {
-			continue
-		}
-		if !countableForDiversity(f, reg) {
 			continue
 		}
 		fam := findingFamily(f, reg)
@@ -510,20 +302,28 @@ func hybridCoverage(probes []model.ProbeResult) (int, string) {
 }
 
 func fallbackPresence(findings []model.Finding, probes []model.ProbeResult, reg *model.Registry) (int, string) {
-	// Fallback credit is earned only by a fallback that is *in
-	// addition to* a migrated primary — a hybrid finding in the role,
-	// or a probe proving the endpoint falls back to classical — never
-	// by the vulnerable finding itself. The old rule ("a classical
-	// finding alongside a non-classical one in the same role") rewarded
-	// a repo for adding RSA-2048 to pure ML-KEM (agility 30 -> 63,
-	// judge M8): the RSA finding was both the risk and the fallback
-	// credit. That rule is removed.
+	// Per role: does the role have both a classical and a non-classical
+	// finding? Same-role fallback is full credit.
+	roles := map[string]map[string]bool{}
+	anyClassical, anyNonClassical := false, false
 	for _, f := range findings {
 		if f.Role != "key-establishment" && f.Role != "signature" {
 			continue
 		}
-		if findingFamily(f, reg) == "hybrid" {
-			return 20, "a hybrid algorithm is present alongside a classical fallback in the same role"
+		fam := findingFamily(f, reg)
+		if roles[f.Role] == nil {
+			roles[f.Role] = map[string]bool{}
+		}
+		roles[f.Role][fam] = true
+		if fam == "classical" {
+			anyClassical = true
+		} else {
+			anyNonClassical = true
+		}
+	}
+	for _, fams := range roles {
+		if fams["classical"] && len(fams) > 1 {
+			return 20, "a classical fallback is present alongside non-classical algorithms in the same role"
 		}
 	}
 	for _, p := range probes {
@@ -532,7 +332,10 @@ func fallbackPresence(findings []model.Finding, probes []model.ProbeResult, reg 
 			return 20, "a probed endpoint falls back to classical (downgrade), proving a fallback path exists"
 		}
 	}
-	return 0, "no hybrid finding and no probed fallback — a classical finding alongside PQC is a risk, not a fallback"
+	if anyClassical && anyNonClassical {
+		return 10, "classical and non-classical algorithms exist but only in different roles — fallback is partial"
+	}
+	return 0, "no classical fallback alongside non-classical algorithms"
 }
 
 func swapPath(findings []model.Finding, reg *model.Registry) (int, string) {

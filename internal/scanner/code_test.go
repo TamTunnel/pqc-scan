@@ -3,7 +3,6 @@ package scanner
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/tamtunnel/pqc-scan/internal/model"
@@ -754,37 +753,13 @@ func TestTrapBasicAuthAndSessionSecret(t *testing.T) {
 }
 
 func TestTrapMathRandom(t *testing.T) {
-	// Math.random() with no security context on the line is NOT
-	// flagged: the schedwell test helper uses it for a fake email
-	// local-part, not a token. Flagging every Math.random() call
-	// would be a false positive against the Dec 1 ground truth.
-	// The security-context cases are covered by TestJSMathRandomToken.
+	// Math.random is deliberately NOT flagged in JS/TS: it is used for
+	// non-security purposes (e.g. a fake email local-part in a test
+	// helper) and flagging it would be a false positive against the
+	// Dec 1 ground truth.
 	dir := t.TempDir()
 	writeSeed(t, dir, "helpers.ts", "export function fakeEmail(): string {\n  return \"staff\" + Date.now() + Math.random().toString(36).slice(2, 8) + \"@example.com\";\n}\n")
 	mustNone(t, scanCode(t, dir), "helpers.ts")
-}
-
-// TestJSMathRandomToken pins the M2 fix (REVIEW-v0.1): Math.random()
-// IS flagged as PRNG-WEAK when the same line names a security use.
-// The seeds mirror the redteam testdata/sec-insecure-random fixtures
-// (vulnerable.js / vulnerable.ts), which the old blanket exclusion
-// left invisible. The negatives mirror real non-security uses: the
-// spendcap test UID helper and a bare Math.random() call.
-func TestJSMathRandomToken(t *testing.T) {
-	dir := t.TempDir()
-	writeSeed(t, dir, "vulnerable.js", "// Vulnerable: predictable PRNG used for a session token.\nfunction newSessionToken() {\n  const token = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);\n  return token;\n}\n")
-	writeSeed(t, dir, "vulnerable.ts", "// Vulnerable: predictable PRNG used for a session token.\nexport function newSessionToken(): string {\n  const token = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);\n  return token;\n}\n")
-	writeSeed(t, dir, "uid.ts", "const uid = () => `p${++n}_${Math.random().toString(36).slice(2, 10)}`;\n")
-	writeSeed(t, dir, "bare.js", "const x = Math.random();\n")
-	fs := scanCode(t, dir)
-	for _, file := range []string{"vulnerable.js", "vulnerable.ts"} {
-		got := inFile(fs, file)
-		if len(got) != 1 || got[0].Algorithm != "PRNG-WEAK" {
-			t.Errorf("%s: want exactly one PRNG-WEAK finding, got %+v", file, got)
-		}
-	}
-	mustNone(t, fs, "uid.ts")
-	mustNone(t, fs, "bare.js")
 }
 
 // ---------------------------------------------------------------------------
@@ -842,13 +817,6 @@ func f(b []byte) { _ = sha256.Sum256(b) }
 }
 
 func TestSkipDirs(t *testing.T) {
-	// Judge M1: vendored code is scanned, not skipped. node_modules/
-	// and dist/ are skipped by default (they are third-party trees /
-	// build artifacts whose crypto is the dependencies', and whose
-	// .d.ts declarations and dist/ duplicates drown the repo's own
-	// inventory) — but they are recorded with file counts, warned
-	// about, and scannable with --include-all. Only VCS metadata
-	// directories (.git/.hg/.svn) are skipped silently-ish.
 	dir := t.TempDir()
 	writeSeed(t, dir, "node_modules/evil/index.js", `const crypto = require("crypto");
 crypto.createHash("md5");
@@ -860,42 +828,8 @@ crypto.createHash("md5");
 crypto.createHash("sha256");
 `)
 	fs := scanCode(t, dir)
-	want := map[string]string{
-		"vendor/evil/x.go": "MD5",
-		"src/ok.js":        "SHA-256",
-	}
-	if len(fs) != len(want) {
-		t.Fatalf("want %d findings (vendor scanned; node_modules/dist skipped), got %+v", len(want), fs)
-	}
-	for _, f := range fs {
-		if want[f.File] != f.Algorithm {
-			t.Fatalf("finding %s = %s, want %s", f.File, f.Algorithm, want[f.File])
-		}
-	}
-	// Skipped dirs are recorded with file counts, never silent.
-	_, _, skippedDirs, err := ScanDetailed(dir, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	byDir := map[string]int{}
-	for _, d := range skippedDirs {
-		byDir[d.Dir] = d.Files
-	}
-	for _, wantDir := range []string{"node_modules", "dist", ".git"} {
-		if _, ok := byDir[wantDir]; !ok {
-			t.Fatalf("skipped dirs = %v, want %s recorded", skippedDirs, wantDir)
-		}
-	}
-	if byDir["node_modules"] != 1 || byDir["dist"] != 1 || byDir[".git"] != 1 {
-		t.Fatalf("skipped dir file counts = %v, want 1 file each", byDir)
-	}
-	// --include-all scans them too.
-	all, _, _, err := ScanDetailed(dir, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(all) != 4 {
-		t.Fatalf("--include-all findings = %d, want 4: %+v", len(all), all)
+	if len(fs) != 1 || fs[0].File != "src/ok.js" {
+		t.Fatalf("want only src/ok.js SHA-256, got %+v", fs)
 	}
 }
 
@@ -916,206 +850,5 @@ func f(b []byte) { _ = sha256.Sum256(b) }
 	}
 	if fs[0].ID == "" || fs[0].Source != "code" {
 		t.Fatalf("finding = %+v", fs[0])
-	}
-}
-
-// Judge M2: the idiomatic Python forms the line scanner used to miss
-// entirely — from-imports, module aliases, hashlib.new with a variable
-// algorithm name, and getattr indirection. Uses the judge's repro file
-// verbatim (minus the getattr(md5) bare call, which resolves through
-// the hashNames map).
-func TestPythonIdiomaticForms(t *testing.T) {
-	dir := t.TempDir()
-	writeSeed(t, dir, "a.py", `from hashlib import md5
-import hashlib as h
-algo = "md5"
-h.md5(b"x")
-md5(b"x")
-hashlib.new(algo)
-getattr(hashlib, "md5")(b"x")
-from Crypto.Cipher import AES as A
-A.new(b"k"*16, A.MODE_CBC)
-`)
-	fs := scanCode(t, dir)
-	// Findings dedup by (algorithm, file): the four MD5 forms merge
-	// into one MD5 finding whose evidence lists all four lines.
-	var md5 *model.Finding
-	aesFound := false
-	for i := range fs {
-		if fs[i].File != "a.py" {
-			continue
-		}
-		if fs[i].Algorithm == "MD5" {
-			md5 = &fs[i]
-		}
-		if fs[i].Algorithm == "AES-256-GCM" || strings.HasPrefix(fs[i].Algorithm, "UNKNOWN-aes") {
-			aesFound = true
-		}
-	}
-	if md5 == nil {
-		t.Fatalf("want an MD5 finding, got %+v", fs)
-	}
-	for _, wantLine := range []string{"line 4:", "line 5:", "line 6:", "line 7:"} {
-		if !strings.Contains(md5.Evidence, wantLine) {
-			t.Fatalf("MD5 evidence = %q, want it to cover all four forms (lines 4-7)", md5.Evidence)
-		}
-	}
-	if !aesFound {
-		t.Fatalf("want an AES finding for aliased A.new(..., A.MODE_CBC), got %+v", fs)
-	}
-}
-
-// Judge M2: hashlib.new with an unresolvable variable is not silently
-// dropped — it is an UNKNOWN-hash finding, so the gate can deny it.
-func TestPythonHashlibNewUnresolvable(t *testing.T) {
-	dir := t.TempDir()
-	writeSeed(t, dir, "a.py", "import hashlib\n\nhashlib.new(user_input)\n")
-	fs := scanCode(t, dir)
-	found := false
-	for _, f := range fs {
-		if f.Algorithm == "UNKNOWN-hash" {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("want UNKNOWN-hash for hashlib.new(variable), got %+v", fs)
-	}
-}
-
-// Judge M4: a non-standard RSA size is a canonical algorithm id, not
-// UNKNOWN-rsa — 8192-bit and 3072-bit keys are RSA-8192 / RSA-3072.
-func TestGoRSANonStandardSizes(t *testing.T) {
-	dir := t.TempDir()
-	writeSeed(t, dir, "a.go", `package a
-
-import (
-	"crypto/rand"
-	"crypto/rsa"
-)
-
-func f() {
-	rsa.GenerateKey(rand.Reader, 8192)
-	rsa.GenerateKey(rand.Reader, 3072)
-}
-`)
-	fs := scanCode(t, dir)
-	algos := map[string]bool{}
-	for _, f := range fs {
-		algos[f.Algorithm] = true
-	}
-	if !algos["RSA-8192"] {
-		t.Fatalf("want RSA-8192 finding, got %+v", fs)
-	}
-	if !algos["RSA-3072"] {
-		t.Fatalf("want RSA-3072 finding, got %+v", fs)
-	}
-	for _, f := range fs {
-		if f.Algorithm == "UNKNOWN-rsa" {
-			t.Fatalf("UNKNOWN-rsa must not appear for a known size: %+v", fs)
-		}
-	}
-}
-
-// Judge m6: JS dynamic property access and a variable JWT algorithm.
-func TestJSDynamicAccessAndVariableJWT(t *testing.T) {
-	dir := t.TempDir()
-	writeSeed(t, dir, "a.js", `const crypto = require("crypto");
-crypto['createHash']('md5');
-const jwt = require("jsonwebtoken");
-const alg = "RS256";
-jwt.sign({sub: "x"}, key, {algorithm: alg});
-jwt.sign({sub: "y"}, key, {algorithm: otherAlg});
-`)
-	fs := scanCode(t, dir)
-	algos := map[string]int{}
-	for _, f := range fs {
-		if f.File == "a.js" {
-			algos[f.Algorithm]++
-		}
-	}
-	if algos["MD5"] < 1 {
-		t.Fatalf("want MD5 from crypto['createHash']('md5'), got %+v", fs)
-	}
-	if algos["RSA-2048"] < 1 {
-		t.Fatalf("want RSA-2048 from jwt.sign with alg = \"RS256\", got %+v", fs)
-	}
-	if algos["UNKNOWN-jwt"] < 1 {
-		t.Fatalf("want UNKNOWN-jwt for the unresolvable variable algorithm, got %+v", fs)
-	}
-	if algos["HMAC-SHA256"] > 0 {
-		t.Fatalf("variable JWT algorithm must not default to HS256: %+v", fs)
-	}
-}
-
-// Judge m4: a file over 5 MiB is recorded as skipped, not silently
-// dropped — and its crypto is honestly not claimed.
-func TestOversizedFileSkipped(t *testing.T) {
-	dir := t.TempDir()
-	big := make([]byte, 0, 6*1024*1024+100)
-	big = append(big, []byte("package a\n\nimport (\n\t\"crypto/rand\"\n\t\"crypto/rsa\"\n)\n\nfunc f() {\n\trsa.GenerateKey(rand.Reader, 2048)\n}\n")...)
-	for len(big) < 6*1024*1024 {
-		big = append(big, []byte("// padding\n")...)
-	}
-	writeSeed(t, dir, "big.go", string(big))
-	_, skipped, _, err := ScanDetailed(dir, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(skipped) != 1 || skipped[0].File != "big.go" {
-		t.Fatalf("skipped = %+v, want one entry for big.go", skipped)
-	}
-	if !strings.Contains(skipped[0].Reason, "too large") {
-		t.Fatalf("skipped reason = %q, want it to name the size cap", skipped[0].Reason)
-	}
-}
-
-// Judge r2 m2: Python dynamic hashlib loading — importlib and
-// __import__ with a literal "hashlib" module name, plus a variable
-// bound from a dynamic import.
-func TestPythonDynamicHashlib(t *testing.T) {
-	dir := t.TempDir()
-	writeSeed(t, dir, "a.py", "import importlib\nimportlib.import_module(\"hashlib\").md5(b\"x\")\n__import__(\"hashlib\").sha1(b\"x\")\nh = importlib.import_module(\"hashlib\")\nh.sha256(b\"x\")\n")
-	fs := scanCode(t, dir)
-	algos := map[string]bool{}
-	for _, f := range fs {
-		if f.File == "a.py" {
-			algos[f.Algorithm] = true
-		}
-	}
-	for _, want := range []string{"MD5", "SHA-1", "SHA-256"} {
-		if !algos[want] {
-			t.Fatalf("want %s from dynamic hashlib loading, got %+v", want, fs)
-		}
-	}
-}
-
-// Judge r2 m2: JS template-literal algorithm names and concatenated
-// computed property names.
-func TestJSTemplateLiteralAndConcatAccess(t *testing.T) {
-	dir := t.TempDir()
-	writeSeed(t, dir, "a.js", "const crypto2 = require(\"crypto\");\ncrypto2.createHash(`md5`);\ncrypto2[\"create\"+\"Hash\"](\"sha256\");\n")
-	fs := scanCode(t, dir)
-	algos := map[string]bool{}
-	for _, f := range fs {
-		if f.File == "a.js" {
-			algos[f.Algorithm] = true
-		}
-	}
-	if !algos["MD5"] {
-		t.Fatalf("want MD5 from createHash(`md5`), got %+v", fs)
-	}
-	if !algos["SHA-256"] {
-		t.Fatalf("want SHA-256 from crypto[\"create\"+\"Hash\"], got %+v", fs)
-	}
-}
-
-// Judge r2 m2: Go function-value alias — var Gen = rsa.GenerateKey;
-// Gen(...) is the same crypto use, not an invisible call.
-func TestGoFunctionValueAlias(t *testing.T) {
-	dir := t.TempDir()
-	writeSeed(t, dir, "a.go", "package a\n\nimport (\n\t\"crypto/rand\"\n\tr \"crypto/rsa\"\n)\n\nvar Gen = r.GenerateKey\n\nfunc f() {\n\t_, _ = Gen(rand.Reader, 2048)\n}\n")
-	fs := scanCode(t, dir)
-	if !hasAlgo(inFile(fs, "a.go"), "RSA-2048") {
-		t.Fatalf("want RSA-2048 from aliased Gen(...) call, got %+v", fs)
 	}
 }

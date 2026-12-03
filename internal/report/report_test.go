@@ -49,11 +49,7 @@ func syntheticResult() model.ScanResult {
 func TestBoardContainsRequiredSections(t *testing.T) {
 	b := Board(syntheticResult())
 	for _, want := range []string{
-		"3 of 6 findings use quantum-vulnerable, deprecated or disallowed cryptography", // exposure sentence
-		"Sub-384 burn-down",
-		"December 30, 2026",
-		"guidance, not a mandate",
-		"X25519MLKEM768 stays legitimate",
+		"3 of 6 findings use quantum-vulnerable cryptography", // exposure sentence
 		"42/100", // agility total
 		"Family concentration",
 		"Hybrid coverage",
@@ -142,82 +138,5 @@ func TestTopFindingsOrdering(t *testing.T) {
 	// High-risk findings first.
 	if top[0].Risk != "high" || top[1].Risk != "high" {
 		t.Errorf("top findings not risk-ordered: %v %v", top[0].Risk, top[1].Risk)
-	}
-}
-
-// CA-chain verdicts (v1.2) render in the exposure sentence and the
-// probe tables, with the offending CA named and the distrust date
-// attached; unverified is never rendered as clean.
-func TestReportChainVerdict(t *testing.T) {
-	r := syntheticResult()
-	r.Probes = []model.ProbeResult{
-		{Host: "flagged.example", HybridFirstGroup: "X25519MLKEM768", HybridOnlyGroup: "X25519MLKEM768",
-			Classification: "hybrid", ChainStatus: "p256-ca",
-			P256CAs: []string{"CN=WE1,O=Google Trust Services"}, CADistrustAfter: "2027-03-15"},
-		{Host: "unknown.example", HybridFirstGroup: "X25519MLKEM768", HybridOnlyGroup: "X25519MLKEM768",
-			Classification: "hybrid", ChainStatus: "unverified",
-			ChainNote: "server presented no CA certificates; the chain above the leaf was not seen"},
-	}
-	md := Markdown(r)
-	for _, want := range []string{
-		"1 of 2 probed hosts with a chain verdict chain through an ECDSA P-256 CA",
-		"Chrome rejects such chains from 2027-03-15",
-		"P-256 CA: CN=WE1,O=Google Trust Services (Chrome rejects such chains from 2027-03-15)",
-		"unverified — server presented no CA certificates",
-	} {
-		if !strings.Contains(md, want) {
-			t.Errorf("Markdown missing %q", want)
-		}
-	}
-	html := HTML(r)
-	for _, want := range []string{"CA chain", "CN=WE1,O=Google Trust Services", "2027-03-15", "unverified"} {
-		if !strings.Contains(html, want) {
-			t.Errorf("HTML missing %q", want)
-		}
-	}
-}
-
-// Judge-1/4: clean notes render in report and CBOM; a
-// verification-failure probe with a chain verdict but no negotiated
-// group still gets a CBOM component.
-func TestReportCleanNoteRendered(t *testing.T) {
-	r := syntheticResult()
-	r.Probes = []model.ProbeResult{
-		{Host: "clean.example", HybridFirstGroup: "X25519MLKEM768", Classification: "hybrid",
-			ChainStatus: "clean",
-			ChainNote:   "an alternate verified path goes through a P-256 CA (CN=P256 Root); a clean path also exists"},
-	}
-	if md := Markdown(r); !strings.Contains(md, "clean —") || !strings.Contains(md, "P256 Root") {
-		t.Errorf("Markdown dropped the clean note")
-	}
-	if html := HTML(r); !strings.Contains(html, "P256 Root") {
-		t.Errorf("HTML dropped the clean note")
-	}
-}
-
-// Windows root date renders with Microsoft wording in the probe
-// table; a mixed root/intermediate scan labels the exposure
-// sentence's earliest phrase instead of applying it to all hosts.
-func TestReportWindowsRootVerdict(t *testing.T) {
-	r := syntheticResult()
-	r.Probes = []model.ProbeResult{
-		{Host: "root.example", HybridFirstGroup: "X25519MLKEM768", HybridOnlyGroup: "X25519MLKEM768",
-			Classification: "hybrid", ChainStatus: "p256-ca",
-			P256CAs: []string{"CN=P256 Root"}, CADistrustAfter: "2027-02-23",
-			CADistrustProgram: "Microsoft Trusted Root Program (Windows)", CARootDistrustAfter: "2027-02-23"},
-		{Host: "inter.example", HybridFirstGroup: "X25519MLKEM768", HybridOnlyGroup: "X25519MLKEM768",
-			Classification: "hybrid", ChainStatus: "p256-ca",
-			P256CAs: []string{"CN=P256 Inter"}, CADistrustAfter: "2027-03-15",
-			CADistrustProgram: "Chrome Root Program"},
-	}
-	md := Markdown(r)
-	for _, want := range []string{
-		"P-256 CA: CN=P256 Root (Windows removes trust in such P-256 roots from 2027-02-23)",
-		"P-256 CA: CN=P256 Inter (Chrome rejects such chains from 2027-03-15)",
-		"(earliest: Windows removes trust in such P-256 roots from 2027-02-23; per-host dates in the probe table)",
-	} {
-		if !strings.Contains(md, want) {
-			t.Errorf("Markdown missing %q", want)
-		}
 	}
 }

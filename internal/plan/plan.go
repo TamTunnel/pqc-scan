@@ -171,19 +171,6 @@ func (b *builder) familyWeakened(fam string) bool {
 	return false
 }
 
-// candidateValid reports whether a replacement candidate is real:
-// it has a registry entry whose family matches the candidate's
-// declared family. Load-time validation (registry.go) already rejects
-// bogus candidates, but the planner must not trust a hand-built
-// registry either (judge M7).
-func (b *builder) candidateValid(c model.ReplacementCandidate) bool {
-	e, ok := b.lookup(c.ID)
-	if !ok {
-		return false
-	}
-	return e.Family == c.Family
-}
-
 // primaryReplacement returns the finding's primary replacement: the first
 // replacement candidate (registry order) whose registry entry, when
 // known, lists the finding's role. Candidates with no registry entry are
@@ -195,9 +182,6 @@ func (b *builder) primaryReplacement(f model.Finding) (model.ReplacementCandidat
 		return model.ReplacementCandidate{}, false
 	}
 	for _, c := range e.ReplacementCandidates {
-		if !b.candidateValid(c) {
-			continue // bogus candidate: never a plan step (judge M7)
-		}
 		if ce, ok := b.lookup(c.ID); ok && len(ce.Role) > 0 {
 			matched := false
 			for _, r := range ce.Role {
@@ -212,13 +196,7 @@ func (b *builder) primaryReplacement(f model.Finding) (model.ReplacementCandidat
 		}
 		return c, true
 	}
-	// No role-matched candidate: the first candidate is returned only
-	// if it is valid; a bogus first candidate must not become a plan
-	// step (judge M7).
-	if b.candidateValid(e.ReplacementCandidates[0]) {
-		return e.ReplacementCandidates[0], false
-	}
-	return model.ReplacementCandidate{}, false
+	return e.ReplacementCandidates[0], false
 }
 
 // compositePreferred reports whether signatures should migrate to a
@@ -290,9 +268,6 @@ func (b *builder) kexWave(findings []model.Finding) []model.WaveEntry {
 			e.ConfigChange = fmt.Sprintf("enable %s for TLS key exchange; keep the classical fallback enabled", target.ID)
 			e.Rollback = fmt.Sprintf("remove %s from the offered groups (e.g. GODEBUG=tlsmlkem=0 for Go services); re-probe to confirm the classical fallback", target.ID)
 			e.Note = fmt.Sprintf("mosca risk %s", riskName(b.rank(f.ID)))
-			if sn := b.scheduleNote(f); sn != "" {
-				e.Note += "; " + sn
-			}
 		}
 		entries = append(entries, entryWithIndex(e, i))
 	}
@@ -300,15 +275,14 @@ func (b *builder) kexWave(findings []model.Finding) []model.WaveEntry {
 }
 
 // hybridTarget returns the first replacement candidate whose family is
-// the hybrid family — the only KEX target a v1 plan ever names. The
-// candidate's registry entry must agree it is hybrid (judge M7).
+// the hybrid family — the only KEX target a v1 plan ever names.
 func (b *builder) hybridTarget(f model.Finding) (model.ReplacementCandidate, bool) {
 	e, ok := b.lookup(f.Algorithm)
 	if !ok {
 		return model.ReplacementCandidate{}, false
 	}
 	for _, c := range e.ReplacementCandidates {
-		if c.Family == "hybrid" && b.candidateValid(c) {
+		if c.Family == "hybrid" {
 			return c, true
 		}
 	}
@@ -328,11 +302,7 @@ func (b *builder) signatureWave(findings []model.Finding) []model.WaveEntry {
 		if ok && e.Status != "" {
 			status = e.Status
 		}
-		// deprecated/disallowed are first-class migration triggers
-		// (v1.4): a sub-384 signature deprecated Dec 30, 2026 must
-		// stay in this wave — dropping it was the status-flip trap.
-		needsMigration := status == "quantum-vulnerable" || status == "weak" || status == "broken" ||
-			status == "deprecated" || status == "disallowed" || status == "degraded"
+		needsMigration := status == "quantum-vulnerable" || status == "weak" || status == "broken"
 		weakenedApproved := (status == "approved" || status == "watch") && b.familyWeakened(b.familyOf(f))
 		if !needsMigration && !weakenedApproved {
 			continue
@@ -375,12 +345,6 @@ func (b *builder) signatureWave(findings []model.Finding) []model.WaveEntry {
 			if why == "" {
 				we.Note += "replacement family weakened in the registry"
 			}
-		}
-		if sn := b.scheduleNote(f); sn != "" {
-			if we.Note != "" && !strings.HasSuffix(we.Note, "; ") {
-				we.Note += "; "
-			}
-			we.Note += sn
 		}
 		entries = append(entries, entryWithIndex(we, i))
 	}
@@ -436,9 +400,6 @@ func (b *builder) diversificationBackup(f model.Finding) (model.ReplacementCandi
 	if e, ok := b.lookup(f.Algorithm); ok {
 		for i := len(e.ReplacementCandidates) - 1; i >= 0; i-- {
 			c := e.ReplacementCandidates[i]
-			if !b.candidateValid(c) {
-				continue
-			}
 			if c.ID == primary.ID {
 				continue
 			}
@@ -462,9 +423,6 @@ func (b *builder) diverseCandidate(entryID, excludeFam1, excludeFam2 string) (mo
 	}
 	for i := len(e.ReplacementCandidates) - 1; i >= 0; i-- {
 		c := e.ReplacementCandidates[i]
-		if !b.candidateValid(c) {
-			continue
-		}
 		if c.Family != excludeFam1 && c.Family != excludeFam2 && c.Family != "hybrid" {
 			return c, true
 		}
@@ -550,38 +508,6 @@ func (b *builder) sortEntries(in []indexedEntry, compositeFirst bool) []model.Wa
 		out = append(out, e.WaveEntry)
 	}
 	return out
-}
-
-// scheduleNote renders the registry schedule deadline for a finding
-// (v1.4 planner consumes per-class dates): disallowance date plus
-// the hybrid/dual carveout, so a plan entry never reads as "X25519
-// is banned" when X25519MLKEM768 remains legitimate.
-func (b *builder) scheduleNote(f model.Finding) string {
-	e, ok := b.lookup(f.Algorithm)
-	if !ok || (e.DeprecatedAfter == "" && e.DisallowedAfter == "") {
-		return ""
-	}
-	note := ""
-	if e.Status == "deprecated" || e.Status == "disallowed" {
-		note = e.Status + " now; "
-	}
-	if e.DisallowedAfter != "" {
-		note += "disallowed for new use after " + e.DisallowedAfter
-	} else if e.DeprecatedAfter != "" {
-		note += "deprecated after " + e.DeprecatedAfter
-	}
-	if e.Coverage == "category" && model.IsPrimeFieldCategoryCovered(e.ID) {
-		// Only these two are prime-field category-covered; never
-		// label DH/ECDH/X448/UNKNOWN-* that way (judge v1.4).
-		note += " (category-covered, not named)"
-	}
-	switch f.Role {
-	case "key-establishment":
-		note += "; classical component may remain inside an approved hybrid (X25519MLKEM768 legitimate)"
-	case "signature":
-		note += "; classical component may remain in a dual signature, verifying old signatures is legacy use"
-	}
-	return note
 }
 
 func riskName(rank int) string {

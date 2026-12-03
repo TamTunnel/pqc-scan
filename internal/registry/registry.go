@@ -2,31 +2,20 @@
 // v2 schema) and provides lookups for the scorer, planner and policy code.
 //
 // The registry is data, not code: scorer/planner/policy must read algorithm
-// properties (status, family, confidence, replacement candidates, swap cost,
-// and since v1.4 the per-class deprecated_after/disallowed_after schedule
-// dates plus named-vs-category coverage) from here and must never compare
-// against a literal algorithm name in code. A new algorithm, a new
-// confidence level or a new deprecation date within a schema the binary
-// understands is a registry edit plus a test. A schedule/schema change the
-// binary does NOT understand is refused loudly: registry 2.1.0 carries
-// min_binary_version and per-entry coverage/schedule_* fields that
-// pre-v1.4 strict parsers reject as unknown keys, so an old binary can
-// never silently mis-score the Dec 30, 2026 NIST schedule.
+// properties (status, family, confidence, replacement candidates, swap cost)
+// from here and must never compare against a literal algorithm name in code.
+// A new algorithm, a new confidence level or a new deprecation date is a
+// registry edit plus a test — never a code change.
 //
 // YAML parsing: Go's standard library has no YAML parser and v0.1 adds no
 // third-party dependencies, so this package implements a small strict parser
 // for exactly the YAML subset used by algorithms.yaml:
 //
-//   - top-level "key: value" mappings (keys: version, feed, algorithms only)
+//   - top-level "key: value" mappings (keys: version, algorithms only)
 //   - block sequences ("- id: ..." items)
 //   - "key: value" scalars (plain, double-quoted, single-quoted)
 //   - inline flow maps "{id: ..., family: ..., note: ...}"
 //   - inline flow lists "[a, b]"
-//
-// The "feed:" top-level key (v1.1 watch) is a block mapping with
-// exactly four scalar fields — version, date, previous_version,
-// previous_hash — parsed by parseFeedBlock. A feed block is optional;
-// when present, its version must equal the registry's version.
 //
 // Anything else (tabs, anchors, tags, block scalars, flow maps spanning
 // lines, unknown keys/fields, duplicate keys/ids) is rejected with an error.
@@ -35,23 +24,14 @@ package registry
 import (
 	_ "embed"
 	"fmt"
-	"os"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/tamtunnel/pqc-scan/internal/model"
 )
 
 //go:embed algorithms.yaml
 var algorithmsYAML []byte
-
-// BinaryVersion is this binary's version. A registry whose
-// min_binary_version is newer is refused at load (see parseRegistry):
-// consuming a schedule the scorer does not understand would silently
-// mis-score, which is the one outcome the strict parser exists to
-// prevent. cmd/pqc's Version is this constant.
-const BinaryVersion = "1.4.0"
 
 // Registry is a loaded, indexed view of a model.Registry. It embeds
 // *model.Registry so Version and Algorithms are accessed directly
@@ -65,21 +45,6 @@ type Registry struct {
 // Load loads the embedded algorithms.yaml.
 func Load() (*Registry, error) {
 	return LoadFromBytes(algorithmsYAML)
-}
-
-// LoadFile loads a registry from a YAML file on disk, in exactly the
-// same format as the embedded algorithms.yaml (same strict parser, so
-// a malformed or downgraded file is rejected, not silently accepted).
-// This is how a user re-ranks with a changed registry — e.g. a family
-// moved to "degraded" after a new weakness — with no code change:
-// pqc scan --registry file.yaml. The file's "version" is reported as
-// RegistryVersion in the scan result, so a re-rank is attributable.
-func LoadFile(path string) (*Registry, error) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("read registry file %s: %w", path, err)
-	}
-	return LoadFromBytes(b)
 }
 
 // LoadFromBytes parses registry YAML. It rejects anything outside the
@@ -114,31 +79,6 @@ func (r *Registry) Lookup(id string) (model.AlgorithmEntry, bool) {
 	return e, ok
 }
 
-// StatusOverrides compares a custom registry against the embedded
-// one and reports every algorithm whose embedded status is
-// quantum-vulnerable (or worse) but whose custom status is approved
-// or sound — a registry edit that would whitewash a denied algorithm
-// (judge M6). The deny list, not the registry, decides gate outcomes
-// (see internal/policy), so an override never silently neuters a
-// check; this warning makes it loud at load time.
-func StatusOverrides(custom, embedded *Registry) []string {
-	if custom == nil || embedded == nil {
-		return nil
-	}
-	var out []string
-	for _, e := range embedded.Algorithms {
-		switch e.Status {
-		case "quantum-vulnerable", "weak", "broken", "degraded", "deprecated", "disallowed":
-		default:
-			continue
-		}
-		if c, ok := custom.Lookup(e.ID); ok && (c.Status == "approved" || c.Status == "sound") {
-			out = append(out, fmt.Sprintf("registry overrides deny-list status for %s: %s -> %s", e.ID, e.Status, c.Status))
-		}
-	}
-	return out
-}
-
 // Lookup is the package-level form for callers holding a *model.Registry.
 func Lookup(reg *model.Registry, id string) (model.AlgorithmEntry, bool) {
 	if reg == nil {
@@ -155,26 +95,13 @@ func Lookup(reg *model.Registry, id string) (model.AlgorithmEntry, bool) {
 // --- strict YAML-subset parser ---
 
 var (
-	allowedTopKeys = map[string]bool{"version": true, "min_binary_version": true, "feed": true, "algorithms": true}
-	// allowedFeedKeys is the exact field set of the feed manifest
-	// block. Unknown fields are rejected, duplicates are rejected,
-	// and all four must be present (previous_version /
-	// previous_hash may be empty strings, for a genesis feed).
-	allowedFeedKeys = map[string]bool{
-		"version": true, "date": true,
-		"previous_version": true, "previous_hash": true,
-	}
+	allowedTopKeys = map[string]bool{"version": true, "algorithms": true}
 	allowedAlgKeys = map[string]bool{
 		"id": true, "family": true, "assumption": true, "standard": true,
 		"status": true, "confidence": true, "confidence_source": true,
 		"confidence_date": true, "role": true, "deprecated_after": true,
 		"disallowed_after": true, "replacement_candidates": true,
 		"swap_cost": true, "size_notes": true,
-		"ca_distrust_after": true, "ca_distrust_source": true,
-		"ca_distrust_announced":  true,
-		"ca_root_distrust_after": true, "ca_root_distrust_source": true,
-		"ca_root_distrust_announced": true,
-		"coverage":                   true, "schedule_source": true, "schedule_announced": true,
 	}
 	allowedReplKeys = map[string]bool{"id": true, "family": true, "note": true}
 	allowedFamilies = map[string]bool{
@@ -243,24 +170,6 @@ func parseRegistry(b []byte) (*model.Registry, error) {
 				return nil, err
 			}
 			reg.Version = v
-		case "min_binary_version":
-			if !hasVal {
-				return nil, fmt.Errorf("line %d: min_binary_version requires a scalar value", ln.num)
-			}
-			v, err := parseScalar(val, ln.num)
-			if err != nil {
-				return nil, err
-			}
-			reg.MinBinaryVersion = v
-		case "feed":
-			if hasVal {
-				return nil, fmt.Errorf("line %d: feed must be a block mapping, not a scalar", ln.num)
-			}
-			fm, err := p.parseFeedBlock()
-			if err != nil {
-				return nil, err
-			}
-			reg.Feed = fm
 		case "algorithms":
 			if hasVal {
 				return nil, fmt.Errorf("line %d: algorithms must be a block sequence, not a scalar", ln.num)
@@ -275,15 +184,6 @@ func parseRegistry(b []byte) (*model.Registry, error) {
 	if reg.Version == "" {
 		return nil, fmt.Errorf("registry: missing required top-level key \"version\"")
 	}
-	if reg.MinBinaryVersion != "" && model.CompareVersions(reg.MinBinaryVersion, BinaryVersion) > 0 {
-		return nil, fmt.Errorf("registry %s requires pqc binary >= %s (this binary is %s) — upgrade pqc; refusing to score a schedule this binary does not understand", reg.Version, reg.MinBinaryVersion, BinaryVersion)
-	}
-	// The manifest is the feed's identity: its version must be the
-	// registry's version. Checked here (after the loop) so the two
-	// keys may appear in either order in the file.
-	if reg.Feed != nil && reg.Feed.Version != reg.Version {
-		return nil, fmt.Errorf("registry: feed version %q does not match registry version %q", reg.Feed.Version, reg.Version)
-	}
 	if len(reg.Algorithms) == 0 {
 		return nil, fmt.Errorf("registry: missing or empty required top-level key \"algorithms\"")
 	}
@@ -293,26 +193,6 @@ func parseRegistry(b []byte) (*model.Registry, error) {
 			return nil, fmt.Errorf("registry: duplicate algorithm id %q", e.ID)
 		}
 		seenIDs[e.ID] = true
-	}
-	// Replacement candidates are semantic, not just syntactic (judge
-	// M7): every candidate id must exist in the registry, and its
-	// declared family must match the entry's family. A typo must fail
-	// the load, never produce a plan step telling an engineer to
-	// migrate to an algorithm that does not exist.
-	byID := map[string]model.AlgorithmEntry{}
-	for _, e := range reg.Algorithms {
-		byID[e.ID] = e
-	}
-	for _, e := range reg.Algorithms {
-		for _, c := range e.ReplacementCandidates {
-			target, ok := byID[c.ID]
-			if !ok {
-				return nil, fmt.Errorf("registry: algorithm %q replacement candidate %q does not exist in the registry", e.ID, c.ID)
-			}
-			if target.Family != c.Family {
-				return nil, fmt.Errorf("registry: algorithm %q replacement candidate %q declares family %q but the registry entry has family %q", e.ID, c.ID, c.Family, target.Family)
-			}
-		}
 	}
 	// The registry file is the single source of ordering truth, so file
 	// order is preserved as-is (no sorting).
@@ -530,70 +410,6 @@ func parseFlowMap(s string, lineNum int) (map[string]string, error) {
 	return out, nil
 }
 
-// parseFeedBlock parses the block mapping under "feed:". The block
-// holds exactly the four manifest fields; all four must be present
-// (previous_version / previous_hash may be empty, for a genesis
-// feed with no predecessor). Unknown fields, duplicate fields and
-// non-scalar values are rejected.
-func (p *parser) parseFeedBlock() (*model.FeedManifest, error) {
-	if p.pos >= len(p.lines) {
-		return nil, fmt.Errorf("feed: empty block mapping")
-	}
-	indent := p.lines[p.pos].indent
-	if indent == 0 {
-		return nil, fmt.Errorf("line %d: feed fields must be indented", p.lines[p.pos].num)
-	}
-	fm := &model.FeedManifest{}
-	seen := map[string]bool{}
-	for p.pos < len(p.lines) {
-		ln := p.lines[p.pos]
-		if ln.indent != indent {
-			break
-		}
-		fkey, fval, fhas, err := splitKeyValue(ln.text)
-		if err != nil {
-			return nil, fmt.Errorf("line %d: %w", ln.num, err)
-		}
-		if !allowedFeedKeys[fkey] {
-			return nil, fmt.Errorf("line %d: unknown feed field %q", ln.num, fkey)
-		}
-		if seen[fkey] {
-			return nil, fmt.Errorf("line %d: duplicate feed field %q", ln.num, fkey)
-		}
-		seen[fkey] = true
-		if !fhas {
-			return nil, fmt.Errorf("line %d: feed field %q requires a scalar value", ln.num, fkey)
-		}
-		v, err := parseScalar(fval, ln.num)
-		if err != nil {
-			return nil, err
-		}
-		switch fkey {
-		case "version":
-			fm.Version = v
-		case "date":
-			fm.Date = v
-		case "previous_version":
-			fm.PreviousVersion = v
-		case "previous_hash":
-			fm.PreviousHash = v
-		}
-		p.pos++
-	}
-	for _, k := range []string{"version", "date", "previous_version", "previous_hash"} {
-		if !seen[k] {
-			return nil, fmt.Errorf("feed: missing required field %q", k)
-		}
-	}
-	if fm.Version == "" {
-		return nil, fmt.Errorf("feed: field \"version\" must not be empty")
-	}
-	if fm.Date == "" {
-		return nil, fmt.Errorf("feed: field \"date\" must not be empty")
-	}
-	return fm, nil
-}
-
 // parseAlgorithmList parses the block sequence under "algorithms:".
 func (p *parser) parseAlgorithmList() ([]model.AlgorithmEntry, error) {
 	if p.pos >= len(p.lines) {
@@ -683,10 +499,7 @@ func (p *parser) parseAlgorithmField(e *model.AlgorithmEntry, key, val string, h
 	switch key {
 	case "family", "assumption", "standard", "status", "confidence",
 		"confidence_source", "confidence_date", "deprecated_after",
-		"disallowed_after", "swap_cost", "size_notes",
-		"ca_distrust_after", "ca_distrust_source", "ca_distrust_announced",
-		"ca_root_distrust_after", "ca_root_distrust_source", "ca_root_distrust_announced",
-		"coverage", "schedule_source", "schedule_announced":
+		"disallowed_after", "swap_cost", "size_notes":
 		var dst *string
 		switch key {
 		case "family":
@@ -711,24 +524,6 @@ func (p *parser) parseAlgorithmField(e *model.AlgorithmEntry, key, val string, h
 			dst = &e.SwapCost
 		case "size_notes":
 			dst = &e.SizeNotes
-		case "ca_distrust_after":
-			dst = &e.CADistrustAfter
-		case "ca_distrust_source":
-			dst = &e.CADistrustSource
-		case "ca_distrust_announced":
-			dst = &e.CADistrustAnnounced
-		case "ca_root_distrust_after":
-			dst = &e.CARootDistrustAfter
-		case "ca_root_distrust_source":
-			dst = &e.CARootDistrustSource
-		case "ca_root_distrust_announced":
-			dst = &e.CARootDistrustAnnounced
-		case "coverage":
-			dst = &e.Coverage
-		case "schedule_source":
-			dst = &e.ScheduleSource
-		case "schedule_announced":
-			dst = &e.ScheduleAnnounced
 		}
 		return setScalar(dst)
 	case "role":
@@ -811,81 +606,6 @@ func validateEntry(e model.AlgorithmEntry) error {
 	}
 	if e.Confidence != "" && !allowedConfidences[e.Confidence] {
 		return fmt.Errorf("algorithm %q has unknown confidence %q", e.ID, e.Confidence)
-	}
-	// A confidence value without a source is a label, not evidence
-	// (assessment §6 / W-11): the watch's alerts cite sources, so a
-	// feed entry carrying confidence but no confidence_source or
-	// confidence_date is refused at load. Entries with no confidence
-	// value need no source. This is a strict-parser rule, so it
-	// applies to every registry load (scan --registry included),
-	// not only to signed feeds.
-	if e.Confidence != "" && (e.ConfidenceSource == "" || e.ConfidenceDate == "") {
-		return fmt.Errorf("algorithm %q has confidence %q but no confidence_source or confidence_date", e.ID, e.Confidence)
-	}
-	// A CA-distrust date without provenance is the same failure
-	// shape (v1.2): watch alerts cite the distrust source and
-	// announcement date, so each distrust date requires both, and
-	// both dates must be real YYYY-MM-DD dates. Provenance without
-	// a date is refused too — it would be dead data that looks
-	// like evidence. The root-only date (Windows P-256 roots,
-	// 2027-02-23) follows the identical rule.
-	for _, d := range []struct{ prefix, after, source, announced string }{
-		{"ca_distrust", e.CADistrustAfter, e.CADistrustSource, e.CADistrustAnnounced},
-		{"ca_root_distrust", e.CARootDistrustAfter, e.CARootDistrustSource, e.CARootDistrustAnnounced},
-	} {
-		if d.after != "" {
-			if strings.TrimSpace(d.source) == "" || d.announced == "" {
-				return fmt.Errorf("algorithm %q has %s_after %q but no %s_source or %s_announced", e.ID, d.prefix, d.after, d.prefix, d.prefix)
-			}
-			for _, f := range []struct{ field, value string }{
-				{d.prefix + "_after", d.after},
-				{d.prefix + "_announced", d.announced},
-			} {
-				if _, err := time.Parse("2006-01-02", f.value); err != nil {
-					return fmt.Errorf("algorithm %q has %s %q, want a YYYY-MM-DD date", e.ID, f.field, f.value)
-				}
-			}
-			if d.announced > d.after {
-				return fmt.Errorf("algorithm %q has %s_announced %q after %s_after %q", e.ID, d.prefix, d.announced, d.prefix, d.after)
-			}
-		} else if d.source != "" || d.announced != "" {
-			return fmt.Errorf("algorithm %q has %s_source/%s_announced but no %s_after", e.ID, d.prefix, d.prefix, d.prefix)
-		}
-	}
-	// Schedule provenance (v1.4): once an entry claims the Dec 30
-	// schedule (coverage set, or status deprecated/disallowed) its
-	// dates are policy verdicts and require a source and
-	// announcement date. Pre-2.1 registries carry bare
-	// deprecated/disallowed dates with no provenance fields; those
-	// still load (the scorer consumes the dates) so a 2.0.x store /
-	// last-registry.yaml remains readable. Dates must always be
-	// real YYYY-MM-DD values with deprecated <= disallowed, and
-	// provenance without dates is dead data: refused.
-	if e.Coverage != "" && e.Coverage != "named" && e.Coverage != "category" {
-		return fmt.Errorf("algorithm %q has unknown coverage %q (want named or category)", e.ID, e.Coverage)
-	}
-	if e.DeprecatedAfter != "" || e.DisallowedAfter != "" {
-		claimsSchedule := e.Coverage != "" || e.Status == "deprecated" || e.Status == "disallowed"
-		if claimsSchedule && (strings.TrimSpace(e.ScheduleSource) == "" || e.ScheduleAnnounced == "") {
-			return fmt.Errorf("algorithm %q has schedule dates but no schedule_source or schedule_announced", e.ID)
-		}
-		for _, f := range []struct{ field, value string }{
-			{"deprecated_after", e.DeprecatedAfter},
-			{"disallowed_after", e.DisallowedAfter},
-			{"schedule_announced", e.ScheduleAnnounced},
-		} {
-			if f.value == "" {
-				continue
-			}
-			if _, err := time.Parse("2006-01-02", f.value); err != nil {
-				return fmt.Errorf("algorithm %q has %s %q, want a YYYY-MM-DD date", e.ID, f.field, f.value)
-			}
-		}
-		if e.DeprecatedAfter != "" && e.DisallowedAfter != "" && e.DeprecatedAfter > e.DisallowedAfter {
-			return fmt.Errorf("algorithm %q has deprecated_after %q after disallowed_after %q", e.ID, e.DeprecatedAfter, e.DisallowedAfter)
-		}
-	} else if e.ScheduleSource != "" || e.ScheduleAnnounced != "" || e.Coverage != "" {
-		return fmt.Errorf("algorithm %q has coverage/schedule_source/schedule_announced but no schedule dates", e.ID)
 	}
 	if e.SwapCost != "" && !allowedSwapCosts[e.SwapCost] {
 		return fmt.Errorf("algorithm %q has unknown swap_cost %q", e.ID, e.SwapCost)

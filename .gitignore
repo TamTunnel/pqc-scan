@@ -1,9 +1,6 @@
 # Built binary and build output
-# Anchored: a bare "pqc" would also match (and hide) the cmd/pqc/
-/pqc
+pqc
 /dist/
-# Scan output (default --out is <root>/pqc-out)
-/pqc-out/
 # Test artefacts
 *.test
 *.out

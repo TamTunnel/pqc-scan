@@ -44,11 +44,7 @@ const (
 	dec2Prince = "Cloudflare CEO Matthew Prince has separately urged organisations to " +
 		"“assume anything that uses RSA or Elliptic Curve cryptography.” That is his gloss, " +
 		"not a US Government statement, and it is not presented as one here."
-	dec30Schedule = "December 30, 2026 NIST acceleration: curves under 384 bits (P-256, Ed25519 and peers) are deprecated now and disallowed for new signatures / new key establishment after 2027-12-31 (verifying old data is legacy use). RSA >=2048 and P-384/P-521/Ed448 are acceptable through 2028, deprecated after 2028-12-31, with general quantum-vulnerable disallowance planned after 2032-12-31. DSA signing is disallowed now. This supersedes the IR 8547 2030/2035 dates."
-	dec30Scope    = "Scope, honestly: NIST dates bind federal systems (FISMA / SP 800-131A, EO 14412); for the private sector Dec 30 is guidance, not a mandate — force arrives via contracts, auditors, FIPS-validated products, PCI DSS 12.3.3 crypto-inventory duties, and vendor mandates. X25519 and secp256k1 are named nowhere in the primary Dec 30 documents; they are covered by the category wording for prime-field curves other than P-384/P-521, and this report labels them category-covered, not named."
-	dec30Hybrid   = "Hybrid carveout: after disallowance a classical scheme may remain one input to an approved hybrid or one component of a dual signature. X25519MLKEM768 stays legitimate — standalone X25519 key establishment is what ends, not the hybrid."
-	dec30CAChain  = "March 15, 2027 CA-chain date, explained: Chrome/Edge/Firefox/Apple block chains whose CA key is ECDSA P-256 — the CA key, not your leaf key. A P-256 leaf under a P-384/RSA CA is not blocked by that rule (it is still deprecated under Dec 30); a P-256 intermediate or root above any leaf is. Windows removes trust in P-256 roots earlier, from 2027-02-23."
-	dec2MLKEM     = "ML-KEM / ML-DSA are the current NIST-approved replacements, not a final " +
+	dec2MLKEM = "ML-KEM / ML-DSA are the current NIST-approved replacements, not a final " +
 		"endpoint: a November 30, 2026 lattice result (assessed the same day by the " +
 		"Cryptography Incident Review Group as requiring “galactic” computation at deployed " +
 		"sizes) lowered long-term confidence in structured lattices. Migrate hybrid-first, " +
@@ -58,47 +54,21 @@ const (
 // counts summarises a scan.
 type counts struct {
 	Total              int
-	Vulnerable         int // quantum-vulnerable + deprecated + disallowed
-	Deprecated         int
-	Disallowed         int
-	Sub384             int // known sub-384 curves only (model.IsSub384BurnDown): DSA/RSA<2048/UNKNOWN excluded
-	Urgent             int // Mosca urgency=urgent
+	Vulnerable         int
 	Hybrid             int
 	ApprovedPQC        int
 	Probes             int
 	Downgrade          int
 	DowngradeCandidate int
 	HybridOK           int
-	P256CA             int // probed hosts chaining through an ECDSA P-256 CA (v1.2)
-	ChainVerdicts      int // probed hosts with a chain verdict (denominator for P256CA)
-	HighRisk           int // Mosca high-risk findings (lead the board report when > 0)
-	SkippedFiles       int
-	SkippedDirs        int
 }
 
 func countFindings(r model.ScanResult) counts {
-	c := counts{Total: len(r.Findings), Probes: len(r.Probes), SkippedFiles: len(r.SkippedFiles), SkippedDirs: len(r.SkippedDirs)}
-	for _, m := range r.Mosca {
-		if m.Risk == "high" {
-			c.HighRisk++
-		}
-		if m.Urgency == "urgent" {
-			c.Urgent++
-		}
-	}
+	c := counts{Total: len(r.Findings), Probes: len(r.Probes)}
 	for _, f := range r.Findings {
 		switch f.Status {
-		case "quantum-vulnerable", "deprecated", "disallowed":
+		case "quantum-vulnerable":
 			c.Vulnerable++
-		}
-		switch f.Status {
-		case "deprecated":
-			c.Deprecated++
-		case "disallowed":
-			c.Disallowed++
-		}
-		if model.IsSub384BurnDown(f) {
-			c.Sub384++
 		}
 		switch f.Family {
 		case "hybrid":
@@ -118,12 +88,6 @@ func countFindings(r model.ScanResult) counts {
 		case "hybrid":
 			c.HybridOK++
 		}
-		if p.ChainStatus == "p256-ca" {
-			c.P256CA++
-		}
-		if p.ChainStatus != "" {
-			c.ChainVerdicts++
-		}
 	}
 	return c
 }
@@ -131,19 +95,13 @@ func countFindings(r model.ScanResult) counts {
 // exposureSentence states the exposure in one sentence.
 func exposureSentence(r model.ScanResult) string {
 	c := countFindings(r)
-	s := fmt.Sprintf("%d of %d findings use quantum-vulnerable, deprecated or disallowed cryptography (%d deprecated, %d disallowed; sub-384 burn-down: %d finding(s) must reach zero by 2027-12-31)", c.Vulnerable, c.Total, c.Deprecated, c.Disallowed, c.Sub384)
+	s := fmt.Sprintf("%d of %d findings use quantum-vulnerable cryptography", c.Vulnerable, c.Total)
 	if c.Probes > 0 {
 		if c.Downgrade > 0 {
 			s += fmt.Sprintf("; %d of %d probed hosts silently downgrade from hybrid to classical", c.Downgrade, c.Probes)
 		}
 		if c.DowngradeCandidate > 0 {
 			s += fmt.Sprintf("; %d of %d probed hosts pick classical when hybrid is offered (hybrid-only verification failed — downgrade candidate)", c.DowngradeCandidate, c.Probes)
-		}
-		if c.P256CA > 0 {
-			s += fmt.Sprintf("; %d of %d probed hosts with a chain verdict chain through an ECDSA P-256 CA", c.P256CA, c.ChainVerdicts)
-			if phrase := distrustPhrase(r); phrase != "" {
-				s += " (" + phrase + ")"
-			}
 		}
 	}
 	s += fmt.Sprintf("; crypto-agility score %d/100.", r.Agility.Total)
@@ -164,10 +122,9 @@ func riskRank(m map[string]string, id string) int {
 }
 
 type topFinding struct {
-	Finding   model.Finding
-	Risk      string
-	Reason    string
-	Countdown string // e.g. "364 days to disallowance (2027-12-31)"
+	Finding model.Finding
+	Risk    string
+	Reason  string
 }
 
 // topFindings returns the top n findings, Mosca high-risk first.
@@ -199,12 +156,6 @@ func topFindings(r model.ScanResult, n int) []topFinding {
 		tf := topFinding{Finding: f, Risk: riskOf[f.ID]}
 		if m, ok := mosca[f.ID]; ok {
 			tf.Reason = m.Reason
-			if m.DaysToDisallowance != nil && m.DisallowedAfter != "" {
-				tf.Countdown = fmt.Sprintf("%d days to disallowance (%s)", *m.DaysToDisallowance, m.DisallowedAfter)
-				if m.Urgency == "urgent" {
-					tf.Countdown = "URGENT: " + tf.Countdown
-				}
-			}
 			if m.ResidualRisk != "" {
 				tf.Reason += " (" + m.ResidualRisk + ")"
 			}
@@ -225,74 +176,7 @@ func nextWave(r model.ScanResult) *model.Wave {
 }
 
 func mdEscape(s string) string {
-	// Pipes break table cells; newlines/control chars in
-	// server-controlled strings (CA subjects) break rows and
-	// inject terminal escapes.
-	s = strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f {
-			return ' '
-		}
-		return r
-	}, s)
 	return strings.ReplaceAll(s, "|", "\\|")
-}
-
-// chainCell renders a probe result's CA-chain verdict (v1.2) for
-// report tables: offending CA subjects plus the distrust date when
-// flagged, the honest limit when unverified, "clean" only when a
-// complete clean path was seen, "—" when the probe never handshook
-// (or the scan predates the chain check).
-func chainCell(p model.ProbeResult) string {
-	switch p.ChainStatus {
-	case "p256-ca":
-		s := "P-256 CA: " + strings.Join(p.P256CAs, ", ")
-		if phrase := p.DistrustPhrase(); phrase != "" {
-			s += " (" + phrase + ")"
-		}
-		if p.ChainNote != "" {
-			s += "; " + p.ChainNote
-		}
-		return s
-	case "clean", "unverified":
-		s := p.ChainStatus
-		if p.ChainNote != "" {
-			s += " — " + p.ChainNote
-		}
-		// A stamped alternate-path date renders here too: the
-		// report must not call a host clean while scan.json and
-		// watch carry its distrust date.
-		if phrase := p.DistrustPhrase(); phrase != "" {
-			s += " (alternate path: " + phrase + ")"
-		}
-		return s
-	}
-	return "—"
-}
-
-// distrustPhrase returns the distrust phrase (date + owning
-// programme) of the earliest-dated flagged probe, or "" when none
-// carries a date. The programme travels with the date: a Windows
-// root date must never render as a Chrome rejection. When flagged
-// hosts carry different phrases (a P-256-root host beside a
-// P-256-intermediate host), the earliest is labeled as such — it
-// does not apply to every flagged host; per-host dates are in the
-// probe table.
-func distrustPhrase(r model.ScanResult) string {
-	phrase, earliest := "", ""
-	distinct := map[string]bool{}
-	for _, p := range r.Probes {
-		if p.ChainStatus == "p256-ca" && p.CADistrustAfter != "" {
-			distinct[p.DistrustPhrase()] = true
-			if earliest == "" || p.CADistrustAfter < earliest {
-				earliest = p.CADistrustAfter
-				phrase = p.DistrustPhrase()
-			}
-		}
-	}
-	if len(distinct) > 1 {
-		return "earliest: " + phrase + "; per-host dates in the probe table"
-	}
-	return phrase
 }
 
 // Markdown renders the full report as Markdown.
@@ -302,18 +186,8 @@ func Markdown(result model.ScanResult) string {
 	fmt.Fprintf(&b, "# PQC scan report — %s\n\n", mdEscape(result.Root))
 	fmt.Fprintf(&b, "Registry version: %s\n\n", mdEscape(result.RegistryVersion))
 	fmt.Fprintf(&b, "## Exposure\n\n%s\n\n", exposureSentence(result))
-	if c.HighRisk > 0 {
-		fmt.Fprintf(&b, "**Mosca risk first: %d finding(s) are high-risk.** Address those before quoting the agility score — a high agility number next to high-risk findings is not a clean bill of health.\n\n", c.HighRisk)
-	}
-	fmt.Fprintf(&b, "- Findings: %d total, %d quantum-vulnerable/deprecated/disallowed (%d deprecated, %d disallowed), %d hybrid, %d approved post-quantum\n",
-		c.Total, c.Vulnerable, c.Deprecated, c.Disallowed, c.Hybrid, c.ApprovedPQC)
-	fmt.Fprintf(&b, "- **Sub-384 burn-down: %d known sub-384-curve finding(s) — target zero by 2027-12-31** (DSA, RSA <2048 and UNKNOWN-* are counted in deprecated/disallowed above, not here).\n", c.Sub384)
-	if result.ScoredAt != "" {
-		fmt.Fprintf(&b, "- Scored at: %s (countdowns are as of this date)\n", mdEscape(result.ScoredAt))
-	}
-	if c.SkippedFiles > 0 || c.SkippedDirs > 0 {
-		fmt.Fprintf(&b, "- Skipped: %d file(s) not read (oversized or unreadable) and %d director(ies) not walked — see scan.json skipped_files / skipped_dirs. A 0-finding report with skipped files is not a clean bill of health.\n", c.SkippedFiles, c.SkippedDirs)
-	}
+	fmt.Fprintf(&b, "- Findings: %d total, %d quantum-vulnerable, %d hybrid, %d approved post-quantum\n",
+		c.Total, c.Vulnerable, c.Hybrid, c.ApprovedPQC)
 	fmt.Fprintf(&b, "- Probes: %d hosts, %d downgrade, %d hybrid\n\n", c.Probes, c.Downgrade, c.HybridOK)
 	fmt.Fprintf(&b, "## Crypto-agility score: %d/100\n\n", result.Agility.Total)
 	fmt.Fprintf(&b, "| Component | Score | Max |\n|---|---|---|\n")
@@ -327,25 +201,25 @@ func Markdown(result model.ScanResult) string {
 	}
 	fmt.Fprintf(&b, "\nA system fully migrated to ML-KEM but single-family, with no hybrid and no fallback, scores worse on agility than a half-migrated system with hybrid + fallback. That inversion is intentional: agility measures how fast you could swap if the algorithm you just migrated to weakens.\n")
 	fmt.Fprintf(&b, "\n## Top findings\n\n")
-	fmt.Fprintf(&b, "| Algorithm | Role | File | Risk | Deadline countdown | Evidence |\n|---|---|---|---|---|---|\n")
+	fmt.Fprintf(&b, "| Algorithm | Role | File | Risk | Evidence |\n|---|---|---|---|---|\n")
 	for _, tf := range topFindings(result, 5) {
 		f := tf.Finding
 		loc := f.File
 		if f.Line > 0 {
 			loc = fmt.Sprintf("%s:%d", f.File, f.Line)
 		}
-		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s |\n",
+		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s |\n",
 			mdEscape(f.Algorithm), mdEscape(f.Role), mdEscape(loc),
-			mdEscape(tf.Risk), mdEscape(tf.Countdown), mdEscape(f.Evidence))
+			mdEscape(tf.Risk), mdEscape(f.Evidence))
 	}
 	if len(result.Findings) > 5 {
 		fmt.Fprintf(&b, "\n%d findings total; top 5 shown above. See the CBOM for the full inventory.\n", len(result.Findings))
 	}
 	if len(result.Probes) > 0 {
-		fmt.Fprintf(&b, "\n## TLS probes\n\n| Host | Hybrid-first | Hybrid-only | Classification | CA chain |\n|---|---|---|---|---|\n")
+		fmt.Fprintf(&b, "\n## TLS probes\n\n| Host | Hybrid-first | Hybrid-only | Classification |\n|---|---|---|---|\n")
 		for _, p := range result.Probes {
-			fmt.Fprintf(&b, "| %s | %s | %s | %s | %s |\n",
-				mdEscape(p.Host), mdEscape(p.HybridFirstGroup), mdEscape(p.HybridOnlyGroup), mdEscape(p.Classification), mdEscape(chainCell(p)))
+			fmt.Fprintf(&b, "| %s | %s | %s | %s |\n",
+				mdEscape(p.Host), mdEscape(p.HybridFirstGroup), mdEscape(p.HybridOnlyGroup), mdEscape(p.Classification))
 		}
 	}
 	if w := nextWave(result); w != nil {
@@ -379,57 +253,39 @@ func Markdown(result model.ScanResult) string {
 	return b.String()
 }
 
-// probeView is a probe result plus its precomputed CA-chain cell
-// for the HTML template.
-type probeView struct {
-	model.ProbeResult
-	Chain string
-}
-
 // view is the data passed to the HTML templates.
 type view struct {
-	Root        string
-	Registry    string
-	Exposure    string
-	Counts      counts
-	Agility     model.AgilityScore
-	Top         []topFinding
-	All         []topFinding
-	Probes      []probeView
-	Waves       []model.Wave
-	Next        *model.Wave
-	SingleFam   bool
-	Dec2Quote   string
-	Dec2Ctx     string
-	Dec2NSA     string
-	Dec2Does    string
-	Dec2RSA     string
-	Dec2Prince  string
-	Dec2MLKEM   string
-	Dec30       string
-	Dec30Scope  string
-	Dec30Hybrid string
-	Dec30CA     string
-	ScoredAt    string
+	Root       string
+	Registry   string
+	Exposure   string
+	Counts     counts
+	Agility    model.AgilityScore
+	Top        []topFinding
+	All        []topFinding
+	Probes     []model.ProbeResult
+	Waves      []model.Wave
+	Next       *model.Wave
+	SingleFam  bool
+	Dec2Quote  string
+	Dec2Ctx    string
+	Dec2NSA    string
+	Dec2Does   string
+	Dec2RSA    string
+	Dec2Prince string
+	Dec2MLKEM  string
 }
 
 func buildView(result model.ScanResult) view {
 	all := topFindings(result, len(result.Findings))
-	probes := make([]probeView, len(result.Probes))
-	for i, p := range result.Probes {
-		probes[i] = probeView{ProbeResult: p, Chain: chainCell(p)}
-	}
 	return view{
 		Root: result.Root, Registry: result.RegistryVersion,
 		Exposure: exposureSentence(result), Counts: countFindings(result),
 		Agility: result.Agility, Top: topFindings(result, 5), All: all,
-		Probes: probes, Waves: result.Plan.Waves,
+		Probes: result.Probes, Waves: result.Plan.Waves,
 		Next: nextWave(result), SingleFam: result.Plan.SingleFamilyFlag,
 		Dec2Quote: dec2JointQuote, Dec2Ctx: dec2JointContext, Dec2NSA: dec2NSA,
 		Dec2Does: dec2Does, Dec2RSA: dec2RSANotBroken, Dec2Prince: dec2Prince,
 		Dec2MLKEM: dec2MLKEM,
-		Dec30:     dec30Schedule, Dec30Scope: dec30Scope, Dec30Hybrid: dec30Hybrid, Dec30CA: dec30CAChain,
-		ScoredAt: result.ScoredAt,
 	}
 }
 
@@ -451,11 +307,8 @@ const htmlTemplate = `<!DOCTYPE html>
 <p>Registry version: {{.Registry}}</p>
 <h2>Exposure</h2>
 <p>{{.Exposure}}</p>
-{{if .Counts.HighRisk}}<p class="warn"><strong>Mosca risk first: {{.Counts.HighRisk}} finding(s) are high-risk.</strong> Address those before quoting the agility score — a high agility number next to high-risk findings is not a clean bill of health.</p>{{end}}
 <ul>
-<li>Findings: {{.Counts.Total}} total, {{.Counts.Vulnerable}} quantum-vulnerable/deprecated/disallowed ({{.Counts.Deprecated}} deprecated, {{.Counts.Disallowed}} disallowed), {{.Counts.Hybrid}} hybrid, {{.Counts.ApprovedPQC}} approved post-quantum</li>
-<li><strong>Sub-384 burn-down: {{.Counts.Sub384}} finding(s) must reach zero by 2027-12-31.</strong>{{if .ScoredAt}} Scored at {{.ScoredAt}}; countdowns as of that date.{{end}}</li>
-{{if or .Counts.SkippedFiles .Counts.SkippedDirs}}<li>Skipped: {{.Counts.SkippedFiles}} file(s) not read (oversized or unreadable) and {{.Counts.SkippedDirs}} director(ies) not walked — see scan.json skipped_files / skipped_dirs.</li>{{end}}
+<li>Findings: {{.Counts.Total}} total, {{.Counts.Vulnerable}} quantum-vulnerable, {{.Counts.Hybrid}} hybrid, {{.Counts.ApprovedPQC}} approved post-quantum</li>
 <li>Probes: {{.Counts.Probes}} hosts, {{.Counts.Downgrade}} downgrade, {{.Counts.HybridOK}} hybrid</li>
 </ul>
 <h2>Crypto-agility score: <span class="score">{{.Agility.Total}}/100</span></h2>
@@ -468,17 +321,15 @@ const htmlTemplate = `<!DOCTYPE html>
 {{if .Agility.Reason}}<p>{{.Agility.Reason}}</p>{{end}}
 <p class="note">A system fully migrated to ML-KEM but single-family, with no hybrid and no fallback, scores worse on agility than a half-migrated system with hybrid + fallback. That inversion is intentional: agility measures how fast you could swap if the algorithm you just migrated to weakens.</p>
 <h2>Findings ({{len .All}})</h2>
-<table><tr><th>Algorithm</th><th>Role</th><th>File</th><th>Risk</th><th>Deadline countdown</th><th>Evidence</th></tr>
-{{range .All}}<tr><td>{{.Finding.Algorithm}}</td><td>{{.Finding.Role}}</td><td>{{.Finding.File}}{{if .Finding.Line}}:{{.Finding.Line}}{{end}}</td><td>{{.Risk}}</td><td>{{.Countdown}}</td><td>{{.Finding.Evidence}}</td></tr>{{end}}</table>
+<table><tr><th>Algorithm</th><th>Role</th><th>File</th><th>Risk</th><th>Evidence</th></tr>
+{{range .All}}<tr><td>{{.Finding.Algorithm}}</td><td>{{.Finding.Role}}</td><td>{{.Finding.File}}{{if .Finding.Line}}:{{.Finding.Line}}{{end}}</td><td>{{.Risk}}</td><td>{{.Finding.Evidence}}</td></tr>{{end}}</table>
 {{if .Probes}}<h2>TLS probes</h2>
-<table><tr><th>Host</th><th>Hybrid-first</th><th>Hybrid-only</th><th>Classification</th><th>Cert signature</th><th>CA chain</th></tr>
-{{range .Probes}}<tr><td>{{.Host}}</td><td>{{.HybridFirstGroup}}</td><td>{{.HybridOnlyGroup}}</td><td>{{.Classification}}</td><td>{{.CertSigAlg}}</td><td>{{.Chain}}</td></tr>{{end}}</table>{{end}}
+<table><tr><th>Host</th><th>Hybrid-first</th><th>Hybrid-only</th><th>Classification</th><th>Cert signature</th></tr>
+{{range .Probes}}<tr><td>{{.Host}}</td><td>{{.HybridFirstGroup}}</td><td>{{.HybridOnlyGroup}}</td><td>{{.Classification}}</td><td>{{.CertSigAlg}}</td></tr>{{end}}</table>{{end}}
 {{if .Waves}}<h2>Migration plan</h2>
 {{range .Waves}}<h3>Wave {{.Number}}: {{.Title}}</h3><ul>
 {{range .Entries}}<li><strong>{{.FindingID}}</strong> — {{.Action}} (swap: {{.TimeToSwap}}; rollback: <code>{{.Rollback}}</code>){{if .Note}} {{.Note}}{{end}}</li>{{end}}</ul>{{end}}{{end}}
 {{if .SingleFam}}<p class="warn"><strong>Single-family concentration:</strong> one mathematical family carries more than 80% of key exchange or signatures. The plan includes a diversification wave; do not migrate everything to a single family.</p>{{end}}
-<h2>What December 30, 2026 changed</h2>
-<p>{{.Dec30}}</p><p>{{.Dec30Scope}}</p><p>{{.Dec30Hybrid}}</p><p>{{.Dec30CA}}</p>
 <h2>What December 2, 2026 changed — and what it did not</h2>
 <blockquote>{{.Dec2Quote}}<br>{{.Dec2Ctx}}</blockquote>
 <p>{{.Dec2NSA}}</p><p>{{.Dec2Does}}</p><p>{{.Dec2RSA}}</p><p>{{.Dec2Prince}}</p><p>{{.Dec2MLKEM}}</p>
@@ -490,10 +341,8 @@ const boardTemplate = `<!DOCTYPE html>
 <title>Board report — PQC exposure for {{.Root}}</title>
 <style>{{.Style}}</style></head><body>
 <h1>Post-quantum exposure — {{.Root}}</h1>
-{{if .Counts.HighRisk}}<p class="warn"><strong>Mosca risk first: {{.Counts.HighRisk}} finding(s) are high-risk.</strong> Fix those before quoting the agility score below — a high agility number next to high-risk findings is not a clean bill of health.</p>{{end}}
 <h2>Exposure in one sentence</h2>
 <p><strong>{{.Exposure}}</strong></p>
-{{if or .Counts.SkippedFiles .Counts.SkippedDirs}}<p class="warn"><strong>Skipped:</strong> {{.Counts.SkippedFiles}} file(s) not read and {{.Counts.SkippedDirs}} director(ies) not walked — see scan.json skipped_files / skipped_dirs. A 0-finding report with skipped files is not a clean bill of health.</p>{{end}}
 <h2>Agility score: <span class="score">{{.Agility.Total}}/100</span></h2>
 <table><tr><th>Component</th><th>Score</th><th>Max</th><th>What it means</th></tr>
 <tr><td>Family concentration</td><td>{{.Agility.FamilyConcentration}}</td><td>25</td><td>How much of key exchange and signatures rests on one mathematical family</td></tr>
@@ -510,9 +359,6 @@ const boardTemplate = `<!DOCTYPE html>
 <ul>{{range .Next.Entries}}<li><strong>{{.FindingID}}</strong> — {{.Action}} (swap: {{.TimeToSwap}}; rollback: <code>{{.Rollback}}</code>)</li>{{end}}</ul>
 {{else}}<h2>Next wave</h2><p>No migration waves planned yet. Review the full report and the CBOM, then plan wave 1 (hybrid key exchange first).</p>{{end}}
 {{if .SingleFam}}<p class="warn"><strong>Single-family concentration:</strong> more than 80% of key exchange or signatures sits on one mathematical family. Diversify before declaring the migration done.</p>{{end}}
-<h2>December 30, 2026 schedule</h2>
-<p>{{.Dec30}}</p><p>{{.Dec30Scope}}</p><p>{{.Dec30Hybrid}}</p><p>{{.Dec30CA}}</p>
-<p><strong>Sub-384 burn-down: {{.Counts.Sub384}} finding(s) must reach zero by 2027-12-31.</strong></p>
 <h2>What the December 2, 2026 NSA advisory asks for — and what this repo does</h2>
 <blockquote>{{.Dec2Quote}}<br>{{.Dec2Ctx}}</blockquote>
 <p>{{.Dec2NSA}}</p>
