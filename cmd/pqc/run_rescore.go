@@ -12,10 +12,11 @@
 //
 // Registry resolution: explicit --registry wins; else the active
 // registry from the store dir (default $HOME/.pqc — loaded through
-// registry.LoadStore, which verifies the registry file's hash
-// against feed-state.json, so a store registry edited in place is
-// refused loudly, never silently re-scored against); else the
-// embedded registry. A registry file that fails the strict parser
+// registry.LoadStore, which re-verifies the store at load time:
+// signature, key-fingerprint binding, recorded public key, hash
+// chain — against the verifying key (--verify-key, else the embedded
+// maintainer key), before the registry is used for anything); else
+// the embedded registry. A registry file that fails the strict parser
 // is a hard error — there is no fallback to the embedded registry,
 // ever.
 //
@@ -26,6 +27,7 @@
 package main
 
 import (
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -135,11 +137,12 @@ func runRescore(args []string) int {
 	scanFile := fs.String("scan", "", "saved scan JSON file (model.ScanResult JSON)")
 	registryFile := fs.String("registry", "", "registry YAML file (default: active registry in the store, else embedded)")
 	storeDir := fs.String("store", "", "store directory holding the active registry.yaml (default $HOME/.pqc)")
+	verifyKeyFile := fs.String("verify-key", "", "base64 public-key file to verify the store feed against instead of the embedded maintainer key")
 	oldRegistryFile := fs.String("old-registry", "", "registry YAML file the stored scan was scored under (default: embedded registry when its version matches the stored scan)")
 	outDir := fs.String("out", "", "output directory (default: rescore/ next to the input scan.json)")
 	lifetime := fs.Int("lifetime", 10, "data lifetime in years for Mosca scoring")
 	migration := fs.Int("migration", 3, "migration effort in years for Mosca scoring")
-	pos, err := parseFlags(fs, args, map[string]bool{"scan": true, "registry": true, "store": true, "old-registry": true, "out": true, "lifetime": true, "migration": true})
+	pos, err := parseFlags(fs, args, map[string]bool{"scan": true, "registry": true, "store": true, "verify-key": true, "old-registry": true, "out": true, "lifetime": true, "migration": true})
 	if err != nil {
 		fmt.Fprintf(stderr, "pqc rescore: %v\n", err)
 		usage()
@@ -202,9 +205,21 @@ func runRescore(args []string) int {
 		}
 	}
 
-	resolved, err := resolveRescoreRegistry(*registryFile, *storeDir)
+	resolved, err := resolveRescoreRegistry(*registryFile, *storeDir, *verifyKeyFile)
 	if err != nil {
 		fmt.Fprintf(stderr, "pqc rescore: %v\n", err)
+		return 1
+	}
+
+	// Load-time rollback protection (M2): a store older than the
+	// registry version the stored scan was scored under is refused,
+	// loudly — a whole-store restore must not silently re-score an
+	// alerted registry as sound. The anchor is the stored scan's
+	// recorded registry version. The explicit --registry path has
+	// no store and no anchor, so it is not refused.
+	if resolved.feedState != nil && stored.RegistryVersion != "" &&
+		registry.CompareVersions(resolved.feedState.Version, stored.RegistryVersion) < 0 {
+		fmt.Fprintf(stderr, "pqc rescore: refusing to use feed store registry %s: it is older than the registry version the stored scan was scored under (%s) — a rolled-back store; re-run `pqc registry update`\n", resolved.feedState.Version, stored.RegistryVersion)
 		return 1
 	}
 	oldReg, diffNote, err := resolveOldRegistry(*oldRegistryFile, stored)
@@ -244,22 +259,24 @@ func runRescore(args []string) int {
 // --- registry resolution ---
 
 type resolvedRegistry struct {
-	reg    *registry.Registry
-	source string // "file:<path>" | "store:<path>" | "embedded"
+	reg       *registry.Registry
+	source    string              // "file:<path>" | "store:<path>" | "embedded"
+	feedState *registry.FeedState // nil when the registry did not come from the store
 }
 
 // resolveRescoreRegistry picks the registry for a rescore: an
 // explicit --registry file wins; else the active registry from the
 // store dir, loaded through registry.LoadStore so a store whose
-// registry hash does not match feed-state.json is refused loudly,
-// never silently re-scored against (B2); else the embedded
-// registry. Only a store holding no files at all falls through to
-// embedded — a store holding a registry.yaml without a matching
-// feed-state.json is an inconsistent store, not an absent one, and
-// LoadStore refuses it. A registry file that fails the strict
-// parser is a hard error, never a silent fallback to embedded —
-// same rule as --registry.
-func resolveRescoreRegistry(registryFile, storeDir string) (resolvedRegistry, error) {
+// registry was tampered with, signed by another key, or rolled
+// back is refused loudly — never silently re-scored against (M1–
+// M3) — and never silently fallen back to embedded (B2); else the
+// embedded registry. Only a store holding no files at all falls
+// through to embedded — a store holding a registry.yaml without a
+// matching feed-state.json is an inconsistent store, not an absent
+// one, and LoadStore refuses it. A registry file that fails the
+// strict parser is a hard error, never a silent fallback to
+// embedded — same rule as --registry.
+func resolveRescoreRegistry(registryFile, storeDir, verifyKeyFile string) (resolvedRegistry, error) {
 	if registryFile != "" {
 		reg, err := loadRegistry(registryFile, false)
 		if err != nil {
@@ -282,16 +299,24 @@ func resolveRescoreRegistry(registryFile, storeDir string) (resolvedRegistry, er
 	storePath := filepath.Join(storeDir, "registry.yaml")
 	if storeHasFiles(storeDir) {
 		// The store is in use: verify it through LoadStore, which
-		// checks the registry file's hash against feed-state.json
-		// before the registry is trusted. An in-place edit of the
-		// installed registry (hash mismatch), a missing state file,
-		// or an unparsable registry is a loud error — never silent
-		// use, and never a fallback to embedded (B2).
-		reg, _, err := registry.LoadStore(storeDir)
+		// re-verifies the store at load time — signature,
+		// key-fingerprint binding, recorded public key, hash
+		// chain — against the verifying key (--verify-key, else
+		// the embedded maintainer key), before the registry is
+		// trusted. An in-place edit of the installed registry (a
+		// recomputed hash does not help — the signature is
+		// re-checked), a missing .sig or state file, a key
+		// mismatch, or an unparsable registry is a loud error —
+		// never silent use, and never a fallback to embedded (M1–M3, B2).
+		key, kerr := resolveVerifyKey(verifyKeyFile)
+		if kerr != nil {
+			return resolvedRegistry{}, kerr
+		}
+		reg, feedState, err := registry.LoadStore(storeDir, ed25519.PublicKey(key))
 		if err != nil {
 			return resolvedRegistry{}, fmt.Errorf("load active registry from store %s: %w", storeDir, err)
 		}
-		return resolvedRegistry{reg: reg, source: "store:" + storePath}, nil
+		return resolvedRegistry{reg: reg, source: "store:" + storePath, feedState: feedState}, nil
 	}
 	reg, err := registry.Load()
 	if err != nil {
