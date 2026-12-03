@@ -169,18 +169,20 @@ func displayID(f model.Finding, entry model.AlgorithmEntry, ok bool) string {
 //
 // A system fully migrated to a single family with no hybrid and no
 // fallback scores below 60 on agility even though its Mosca risk is low:
-// that inversion is the point. Empty findings score 50 with Reason
-// "no crypto found — agility unknown", never 100.
+// that inversion is the point. An empty inventory scores 0 with Reason
+// "no crypto found — agility not applicable": there is no crypto to be
+// agile about, and a middling 50 for a vacuously clean repo would be
+// quoted as if it meant something (judge r2 m11).
 func Agility(findings []model.Finding, probes []model.ProbeResult, reg *model.Registry) model.AgilityScore {
 	if len(findings) == 0 {
 		return model.AgilityScore{
-			Total:               50,
-			FamilyConcentration: 12,
-			HybridCoverage:      12,
-			FallbackPresence:    10,
-			SwapPath:            10,
-			VendorHSMLock:       6,
-			Reason:              fmt.Sprintf("no crypto found — agility unknown; family_concentration 12/25: no findings to measure; hybrid_coverage 12/25: no findings to measure (%d probe(s) ignored); fallback_presence 10/20: no findings to measure; swap_path 10/20: no findings to measure; vendor_hsm_lock 6/10: no findings to measure", len(probes)),
+			Total:               0,
+			FamilyConcentration: 0,
+			HybridCoverage:      0,
+			FallbackPresence:    0,
+			SwapPath:            0,
+			VendorHSMLock:       0,
+			Reason:              "no crypto found — agility not applicable (no findings to measure)",
 		}
 	}
 

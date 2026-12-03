@@ -67,6 +67,10 @@ certificates, code or traffic. In minutes it produces:
   successful hybrid-only handshake; see residual risks.
 - **CI gating** (`pqc check` / `pqc diff`) — fail a pull request that
   introduces a new quantum-vulnerable algorithm versus a baseline.
+  The default deny list is public-key algorithms only (RSA-*,
+  ECDSA-*, DH-*, Ed25519, X25519, UNKNOWN-*): MD5, SHA-1 and other
+  classically-weak hashes are reported in the inventory, not gated —
+  they are classically broken, not quantum-vulnerable.
 
 It never claims a system is "quantum-safe" after migration. ML-KEM is
 the current approved replacement, not a final endpoint.
@@ -115,8 +119,9 @@ assurance. Two rules keep the gate honest:
   entirely. `--allow-baseline-change` accepts a changed baseline
   (loudly, on stderr) for the deliberate case — a baseline update
   belongs in its own reviewed PR. Outside a git repo the baseline
-  cannot be verified; the check warns and proceeds (documented
-  limitation — do not rely on it in CI).
+  cannot be verified at all, so `pqc check` fails unless
+  `--allow-baseline-change` is passed (do not rely on an unverified
+  baseline in CI).
 - **A registry edit cannot silently demote a denied algorithm
   (M6).** The deny list wins over registry status: a `--registry`
   file marking RSA-2048 `approved` still fails the check, reported
@@ -150,20 +155,45 @@ assurance. Two rules keep the gate honest:
 - Files over 5 MiB and unreadable files are recorded in
   `skipped_files` with a reason; a scan reporting 0 findings with
   non-empty skipped lists is not a clean bill of health. An empty
-  scan writes `"findings": []`, never `null`.
+  scan writes `"findings": []`, never `null`, and empty skipped
+  lists write `"skipped_files": []` / `"skipped_dirs": []`.
 - Scan outputs default to `<root>/pqc-out` (never the scanned root
   itself, and never the caller's working directory when the root is
   elsewhere); `--out` overrides.
+- **Keys are found by content, not just by name.** Extensionless
+  files are sniffed for a PEM header, so a purpose-named key
+  (`~/.ssh/mykey`, `~/.ssh/work_ed25519`) is found like
+  `~/.ssh/id_rsa`. An extensionless file with no PEM header is
+  recorded in `skipped_files`, never hidden as clean. JWK/JWKS
+  files (`{"kty": "RSA", ...}`) are parsed too — the modulus is
+  fingerprinted, never emitted, and a symmetric (`oct`) key's secret
+  is never read. Symlinked directories are walked (with a loop
+  guard); a symlink loop is recorded as skipped.
 - **Python limits.** `from hashlib import md5`, aliased imports
-  (`import hashlib as h`), `hashlib.new(<variable>)` and
-  `getattr(hashlib, "md5")()` are resolved. A `getattr` whose
-  algorithm name is itself a variable is reported as `UNKNOWN-hash`
-  (0.5) rather than dropped; a variable JWT algorithm in JS is
-  `UNKNOWN-jwt`. Line-level rules miss multi-line tokens.
+  (`import hashlib as h`), `hashlib.new(<variable>)`,
+  `getattr(hashlib, "md5")()`, `importlib.import_module("hashlib")`
+  and `__import__("hashlib")` with a literal module name are
+  resolved. A `getattr` whose algorithm name is itself a variable
+  is reported as `UNKNOWN-hash` (0.5) rather than dropped; a
+  variable JWT algorithm in JS is `UNKNOWN-jwt`. Not resolved:
+  a dynamic import with a *variable* module name, a JS template
+  literal with `${}` interpolation, a computed JS property name
+  built from more than two concatenated literals, or a Go crypto
+  function passed through a parameter, return value, or struct
+  field (only direct `var Gen = rsa.GenerateKey` assignments are
+  tracked as aliases). Line-level rules miss multi-line tokens.
+- **One finding per algorithm+role per file.** Multiple uses of the
+  same algorithm in one file merge into a single finding anchored
+  to the first line, with every line cited in its evidence — that
+  is the counting unit, not a bug. Per-line granularity is lost,
+  and a line shift above the first line renumbers the finding in
+  `diff` (see residual risks).
 - **Agility is capped, not gameable (M8).** A quantum-vulnerable
   finding earns no fallback or diversity credit, and any repo
   carrying one caps at 40/100. The board report leads with Mosca
-  risk first when any finding is high-risk.
+  risk first when any finding is high-risk. An empty inventory
+  scores agility 0/100 ("not applicable") — there is no crypto to
+  be agile about.
 
 ## Architecture
 
