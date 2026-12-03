@@ -313,9 +313,12 @@ artifact, both writable by the forger. A phantom planted in
 the span-preservation bound instead: on the version-advancing
 write, a prior alert inside the unchecked span stands only if
 the history corroborates it. (A phantom planted directly in the
-current version's file stands until re-scan — repeat runs
-preserve the file as-is — but is never named by the gap text and
-manufactures no silence.)
+current version's file stands until the next version advance
+(superseded on a version-advancing write, or dropped by the span
+bound on a gap run) — repeat runs preserve the file as-is, and
+re-scan clearing does not touch it, since the stale-drop only
+drops alerts older than the recorded version — but is never named
+by the gap text and manufactures no silence.)
 A store whose files were edited, re-signed by another key, or rolled back
 after install is refused loudly, never silently used — and version
 monotonicity holds at load too: `watch` refuses a registry (store
