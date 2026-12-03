@@ -96,12 +96,25 @@ func Probe(host string) (model.ProbeResult, error) {
 //     but the hybrid-only handshake failed, so hybrid support could not
 //     be verified. The failure is indistinguishable from the client side
 //     between "server has no hybrid support" and "server rejects a
-//     hybrid-only offer" — verified 2026-12-03: a minimal Go stdlib probe
-//     (independent of this package) gets handshake_failure from all 8
-//     Dec 1 hosts when offering only X25519MLKEM768, while the same
-//     client negotiates hybrid-only against a local Go server. The
-//     candidate label is the honest one; do not upgrade it to "downgrade"
-//     without a successful hybrid-only handshake.
+//     hybrid-only offer" — verified 2026-12-03 with TWO independent
+//     clients (a minimal Go stdlib probe and OpenSSL 3.5.4 s_client,
+//     both through the same egress proxy): offering only X25519MLKEM768
+//     to google.com and cloudflare.com returns a TLS handshake_failure
+//     alert from both, while hybrid-first and hybrid+P-256+P-384 offers
+//     succeed and the server picks X25519 / P-256. [hybrid, P-521] and
+//     [hybrid, X448] also fail, so the server policy is "the offer must
+//     contain a classical group this server supports"; a multi-group
+//     offer containing hybrid therefore cannot distinguish the two
+//     causes, and must NOT be used to upgrade a candidate to a
+//     downgrade — that would assert hybrid support the data does not
+//     prove. The candidate label is the honest one and, for hosts that
+//     reject hybrid-only offers, it is the ceiling: "downgrade" is
+//     reachable only where a hybrid-only handshake succeeds (see
+//     TestProbeDowngradeCeiling, which pins the ceiling against a local
+//     server mimicking the real-host behaviour, and
+//     DECIDING-TEST-2026-12-03.md for the full evidence). Do not upgrade
+//     a candidate to "downgrade" without a successful hybrid-only
+//     handshake.
 //   - "classical": classical was negotiated in both offerings.
 //   - "error": the hybrid-first handshake produced no negotiated group.
 func Classify(hybridFirst, hybridOnly uint16, version uint16) string {

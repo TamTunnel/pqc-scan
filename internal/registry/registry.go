@@ -24,6 +24,7 @@ package registry
 import (
 	_ "embed"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 
@@ -45,6 +46,21 @@ type Registry struct {
 // Load loads the embedded algorithms.yaml.
 func Load() (*Registry, error) {
 	return LoadFromBytes(algorithmsYAML)
+}
+
+// LoadFile loads a registry from a YAML file on disk, in exactly the
+// same format as the embedded algorithms.yaml (same strict parser, so
+// a malformed or downgraded file is rejected, not silently accepted).
+// This is how a user re-ranks with a changed registry — e.g. a family
+// moved to "degraded" after a new weakness — with no code change:
+// pqc scan --registry file.yaml. The file's "version" is reported as
+// RegistryVersion in the scan result, so a re-rank is attributable.
+func LoadFile(path string) (*Registry, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read registry file %s: %w", path, err)
+	}
+	return LoadFromBytes(b)
 }
 
 // LoadFromBytes parses registry YAML. It rejects anything outside the
