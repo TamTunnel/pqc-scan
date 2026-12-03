@@ -113,11 +113,17 @@ Three commands, no daemon, no server, no SaaS. The schedule is yours
   + agility + planner on the *stored* scan with the (new) registry,
   without re-scanning or re-probing; writes re-scored outputs plus
   `rescore-diff.json` into `rescore/` next to the input (the input is
-  never overwritten).
+  never overwritten). With no `--registry` it loads the store's active
+  registry through the same load-time re-verification `watch` uses
+  (signature, key binding, hash chain) against `--verify-key` or the
+  embedded key, and refuses a store older than the registry version
+  the stored scan was scored under.
 - **`pqc watch --scan scan.json [--state dir]`** — one-shot check:
   re-score against the active registry, compare with the last
   recorded state, write an alert file if something material moved.
-  Exit 1 on alert, 0 on "checked, nothing moved". Alerting is exit
+  Exit 1 on alert, 0 on "checked, nothing moved". The no-alert output
+  always prints the agility numbers, so a sub-threshold move is
+  visible even when it does not alert. Alerting is exit
   code + alert file + stdout only — no email, webhook, or
   issue creation in the thin slice.
 
@@ -139,11 +145,35 @@ parser (unknown fields, bad replacement candidates, and a confidence
 value without `confidence_source`/`confidence_date` are load errors);
 (5) no algorithm in the user's inventory is removed; (6) the feed date
 is not more than 24h in the future. The store holds `registry.yaml`,
-`registry.yaml.sig`, and `feed-state.json`; loading verifies the
-registry file's hash against the recorded state, and a mismatch is a
-loud error, never silent use. `--verify-key <file>` verifies against
-an organisation's own key instead of the embedded maintainer key;
-the key fingerprint used is recorded in the state file.
+`registry.yaml.sig`, and `feed-state.json`; the state also records
+the public key the feed verified under (the fingerprint alone is too
+weak a binding to verify against) and the previous feed's hash.
+
+Trust is established at install **and re-checked at load**: every
+load of the store — by `rescore` and by `watch`, before any output is
+produced — re-verifies exactly what install verifies: the registry
+file's hash against the recorded state, the detached signature
+against the trusted key over the exact registry bytes (a recomputed
+hash in `feed-state.json` does not help — a stale `.sig` fails check
+1), the recorded key fingerprint and the recorded public key itself
+against the verifying key (a mismatch is a possible silent key swap:
+loud refusal), and the hash chain (skipped only when the installed
+feed's gap was explicitly accepted and recorded at install). A store
+whose files were edited, re-signed by another key, or rolled back
+after install is refused loudly, never silently used — and version
+monotonicity holds at load too: `watch` refuses a store older than
+the version it last applied (anchored in `watch-state.json`), and
+`rescore` refuses a store older than the registry version the stored
+scan was scored under. `--verify-key <file>` verifies against an
+organisation's own key instead of the embedded maintainer key, in
+all three commands; the key fingerprint used is recorded in the state
+file. A run that fails verification, or that checks an older registry
+than the one that raised alerts, never clears the alert record:
+`alerts.json` is only overwritten with an empty set when the registry
+version strictly advanced past the version it records — otherwise the
+prior alerts are preserved and the run warns loudly. A corrupt
+`alerts.json` is never silently rewritten: the run warns loudly and
+the alert history in `watch-state.json` remains the durable record.
 
 **Key rotation (pinned key, rotation via release).** The maintainer
 public key is pinned in the binary and published as `registry.pub`.
@@ -156,8 +186,11 @@ including a feed signed by a superseded key after a rotation notice.
 Known gap, stated plainly: if the signing key is compromised, users
 must upgrade the binary to get the new key, and a feed signed with
 the compromised key before the rotation lands is indistinguishable
-from a legitimate one — which is why the feed's date and the state's
-version monotonicity matter. The private key lives outside the repo
+from a legitimate one — which is why the feed's date and version
+monotonicity matter, and why monotonicity is enforced at load as well
+as at install: neither `rescore` nor `watch` will use a store older
+than the version it last saw, so a compromised-key feed cannot be
+smuggled in by rolling the store back after the rotation lands. The private key lives outside the repo
 and outside CI; signing is a manual maintainer step
 (`go run scripts/sign-feed.go --key <privkey-file> --in registry.yaml
 --out registry.yaml.sig`).
