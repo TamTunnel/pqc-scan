@@ -95,6 +95,31 @@ func (r *Registry) Lookup(id string) (model.AlgorithmEntry, bool) {
 	return e, ok
 }
 
+// StatusOverrides compares a custom registry against the embedded
+// one and reports every algorithm whose embedded status is
+// quantum-vulnerable (or worse) but whose custom status is approved
+// or sound — a registry edit that would whitewash a denied algorithm
+// (judge M6). The deny list, not the registry, decides gate outcomes
+// (see internal/policy), so an override never silently neuters a
+// check; this warning makes it loud at load time.
+func StatusOverrides(custom, embedded *Registry) []string {
+	if custom == nil || embedded == nil {
+		return nil
+	}
+	var out []string
+	for _, e := range embedded.Algorithms {
+		switch e.Status {
+		case "quantum-vulnerable", "weak", "broken", "degraded", "deprecated", "disallowed":
+		default:
+			continue
+		}
+		if c, ok := custom.Lookup(e.ID); ok && (c.Status == "approved" || c.Status == "sound") {
+			out = append(out, fmt.Sprintf("registry overrides deny-list status for %s: %s -> %s", e.ID, e.Status, c.Status))
+		}
+	}
+	return out
+}
+
 // Lookup is the package-level form for callers holding a *model.Registry.
 func Lookup(reg *model.Registry, id string) (model.AlgorithmEntry, bool) {
 	if reg == nil {
@@ -209,6 +234,26 @@ func parseRegistry(b []byte) (*model.Registry, error) {
 			return nil, fmt.Errorf("registry: duplicate algorithm id %q", e.ID)
 		}
 		seenIDs[e.ID] = true
+	}
+	// Replacement candidates are semantic, not just syntactic (judge
+	// M7): every candidate id must exist in the registry, and its
+	// declared family must match the entry's family. A typo must fail
+	// the load, never produce a plan step telling an engineer to
+	// migrate to an algorithm that does not exist.
+	byID := map[string]model.AlgorithmEntry{}
+	for _, e := range reg.Algorithms {
+		byID[e.ID] = e
+	}
+	for _, e := range reg.Algorithms {
+		for _, c := range e.ReplacementCandidates {
+			target, ok := byID[c.ID]
+			if !ok {
+				return nil, fmt.Errorf("registry: algorithm %q replacement candidate %q does not exist in the registry", e.ID, c.ID)
+			}
+			if target.Family != c.Family {
+				return nil, fmt.Errorf("registry: algorithm %q replacement candidate %q declares family %q but the registry entry has family %q", e.ID, c.ID, c.Family, target.Family)
+			}
+		}
 	}
 	// The registry file is the single source of ordering truth, so file
 	// order is preserved as-is (no sorting).

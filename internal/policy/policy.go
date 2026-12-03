@@ -5,15 +5,18 @@
 //
 // Design choice (architect verdict v2 §4): no algorithm name is
 // hardcoded in the matching logic. Deny patterns come from the policy
-// file and are glob-matched against registry IDs; whether a denied
-// finding actually fails the check is decided by the finding's
-// registry-derived Status field (Status "quantum-vulnerable", filled by
-// score/plan via registry lookup), not by a list in code. The default
-// deny list below is data — the contents of a policy file, parsed by the
-// same parser as a user-supplied file — not matching logic. When a
-// finding has no Status yet (it has not been through registry
-// enrichment), the pattern match alone decides, fail-closed, so CI
-// gating still works on raw scanner output.
+// file and are glob-matched against registry IDs; a deny-pattern match
+// fails the check unless the registry positively clears the algorithm
+// ("approved" or "sound"). A registry edit that reclassifies a denied
+// algorithm as approved is a status override: it is reported and also
+// fails, unless the caller explicitly allows status overrides (judge
+// M6). The deny list is authoritative over registry status; to allow an
+// algorithm, edit the policy file's deny list, not the registry. The
+// default deny list below is data — the contents of a policy file,
+// parsed by the same parser as a user-supplied file — not matching
+// logic. When a finding has no Status yet (it has not been through
+// registry enrichment), the pattern match alone decides, fail-closed,
+// so CI gating still works on raw scanner output.
 //
 // Consequence: introducing a hybrid (e.g. X25519MLKEM768) never fails a
 // check against the default policy — hybrid IDs are not denied, and
@@ -24,6 +27,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"sort"
@@ -39,13 +43,21 @@ type Policy struct {
 
 // DefaultPolicyYAML is the default policy, as a policy file would state
 // it: deny newly introduced classical, quantum-vulnerable algorithms.
-// Hybrid and post-quantum IDs are deliberately absent.
+// Hybrid and post-quantum IDs are deliberately absent. UNKNOWN-*
+// entries deny the scanner's own uncertainty (judge M4): a finding the
+// scanner could name only as UNKNOWN-rsa/ecdsa/dsa — or an OpenSSH /
+// encrypted key it could not parse — must fail the gate, not pass it.
 const DefaultPolicyYAML = `deny:
   - RSA-*
   - ECDSA-*
   - DH-*
   - Ed25519
   - X25519
+  - UNKNOWN-rsa
+  - UNKNOWN-dsa
+  - UNKNOWN-ecdsa
+  - UNKNOWN-ssh-key
+  - UNKNOWN-encrypted-key
 `
 
 // DefaultPolicy returns the default policy, parsed by the same parser
@@ -191,23 +203,34 @@ func matchPattern(pattern, id string) bool {
 	return err == nil && ok
 }
 
-// denied reports whether a finding violates the policy: its algorithm ID
-// matches a deny pattern AND the registry says it is
-// quantum-vulnerable. When Status is empty (finding not yet enriched
-// from the registry) the pattern match alone decides, fail-closed.
-func denied(f model.Finding, pol *Policy) bool {
+// matchesDeny reports whether a finding's algorithm ID matches any
+// deny pattern, regardless of its registry status.
+func matchesDeny(f model.Finding, pol *Policy) bool {
 	if pol == nil {
 		return false
 	}
 	for _, pattern := range pol.Deny {
 		if matchPattern(pattern, f.Algorithm) {
-			if f.Status == "" || f.Status == "quantum-vulnerable" {
-				return true
-			}
-			return false
+			return true
 		}
 	}
 	return false
+}
+
+// denied reports whether a finding violates the policy: its algorithm ID
+// matches a deny pattern AND the registry does not positively clear it.
+// Only an "approved" or "sound" status excuses a deny-pattern match;
+// every other status — quantum-vulnerable, weak, broken, degraded,
+// deprecated, disallowed, watch, empty (not yet enriched), or
+// unrecognised — denies, fail-closed. A registry edit that reclassifies
+// a denied algorithm as approved does not silently clear it: that is
+// an override (see CheckDetailed), which fails the check unless the
+// caller explicitly allows status overrides (judge M6).
+func denied(f model.Finding, pol *Policy) bool {
+	if !matchesDeny(f, pol) {
+		return false
+	}
+	return f.Status != "approved" && f.Status != "sound"
 }
 
 // Diff compares a baseline against current findings by Finding.ID.
@@ -245,18 +268,54 @@ func sortByID(fs []model.Finding) {
 	sort.Slice(fs, func(i, j int) bool { return fs[i].ID < fs[j].ID })
 }
 
-// Check fails (returns failed=true) if any finding that is NEW versus
-// the baseline violates the policy. `added` returns all newly added
-// findings, so callers can report them; `failed` is true only when at
-// least one added finding is denied. Removing a finding never fails.
-// A nil policy means "no policy": nothing is denied.
-func Check(baseline, current []model.Finding, pol *Policy) (failed bool, added []model.Finding) {
+// CheckDetailed fails (returns failed=true) if any finding that is
+// NEW versus the baseline violates the policy, or if any new finding
+// matches a deny pattern but is excused only by its registry status
+// (an "override"). `added` returns all newly added findings;
+// `deniedList` the added findings that violate the policy outright;
+// `overridden` the added findings whose deny-pattern match is excused
+// by an approved/sound status — e.g. a --registry file that
+// reclassified RSA-2048 as approved (judge M6). An override fails the
+// check: the deny list is authoritative, and a registry edit must not
+// silently neuter the gate. Removing a finding never fails. A nil
+// policy means "no policy": nothing is denied and nothing overrides.
+func CheckDetailed(baseline, current []model.Finding, pol *Policy) (failed bool, added, deniedList, overridden []model.Finding) {
 	added, _, _ = Diff(baseline, current)
 	for _, f := range added {
+		if !matchesDeny(f, pol) {
+			continue
+		}
 		if denied(f, pol) {
-			failed = true
+			deniedList = append(deniedList, f)
+		} else {
+			overridden = append(overridden, f)
 		}
 	}
+	failed = len(deniedList) > 0 || len(overridden) > 0
+	return failed, added, deniedList, overridden
+}
+
+// CheckWithOverrides is CheckDetailed with an explicit opt-in: when
+// allowOverride is true, status overrides are reported (in the
+// overridden return) but do not fail the check. The caller must have
+// made the opt-in loud — the CLI requires --allow-status-override and
+// prints every overridden finding.
+func CheckWithOverrides(baseline, current []model.Finding, pol *Policy, allowOverride bool) (failed bool, added, deniedList, overridden []model.Finding) {
+	failed, added, deniedList, overridden = CheckDetailed(baseline, current, pol)
+	if allowOverride {
+		failed = len(deniedList) > 0
+	}
+	return failed, added, deniedList, overridden
+}
+
+// Check fails (returns failed=true) if any finding that is NEW versus
+// the baseline violates the policy, including status overrides (see
+// CheckDetailed). `added` returns all newly added findings, so callers
+// can report them; `failed` is true only when at least one added
+// finding is denied or overridden. Removing a finding never fails.
+// A nil policy means "no policy": nothing is denied.
+func Check(baseline, current []model.Finding, pol *Policy) (failed bool, added []model.Finding) {
+	failed, added, _, _ = CheckDetailed(baseline, current, pol)
 	return failed, added
 }
 
@@ -287,6 +346,9 @@ func SaveBaseline(path string, findings []model.Finding) error {
 func LoadBaseline(path string) ([]model.Finding, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, fmt.Errorf("policy: read baseline %s: %w; baseline not found — generate one with: pqc scan . --out ./pqc-out && cp ./pqc-out/scan.json baseline.json", path, err)
+		}
 		return nil, fmt.Errorf("policy: read baseline %s: %w", path, err)
 	}
 	var findings []model.Finding
@@ -301,4 +363,58 @@ func LoadBaseline(path string) ([]model.Finding, error) {
 		return nil, fmt.Errorf("policy: parse baseline %s: no findings found", path)
 	}
 	return result.Findings, nil
+}
+
+// LoadBaselineFromGitRef reads the baseline committed at git ref
+// (e.g. origin/main) in the repository rooted at dir, ignoring the
+// working-tree copy entirely. This is the M5 defence for CI: a PR
+// cannot whitelist its own new crypto by editing baseline.json,
+// because the gate compares against the base branch's baseline, not
+// the PR's. dir is the repository root (usually the scan root).
+func LoadBaselineFromGitRef(ref, path, dir string) ([]model.Finding, error) {
+	cmd := exec.Command("git", "-C", dir, "show", ref+":"+path)
+	cmd.Stderr = nil
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("policy: read baseline %s at git ref %s: %w (is the ref fetched? try: git fetch origin main)", path, ref, err)
+	}
+	var findings []model.Finding
+	if err := json.Unmarshal(out, &findings); err == nil {
+		return findings, nil
+	}
+	var result model.ScanResult
+	if err := json.Unmarshal(out, &result); err != nil {
+		return nil, fmt.Errorf("policy: parse baseline %s at git ref %s: not a finding list or scan result: %w", path, ref, err)
+	}
+	if result.Findings == nil {
+		return nil, fmt.Errorf("policy: parse baseline %s at git ref %s: no findings found", path, ref)
+	}
+	return result.Findings, nil
+}
+
+// InGitRepo reports whether dir is inside a git work tree.
+func InGitRepo(dir string) bool {
+	_, err := exec.Command("git", "-C", dir, "rev-parse", "--is-inside-work-tree").Output()
+	return err == nil
+}
+
+// BaselineGitStatus reports whether the baseline file at path (relative
+// to the repository rooted at dir) differs from the committed HEAD, or
+// is untracked. It returns ("", nil) when the file is not inside a git
+// work tree or matches HEAD. When the file is modified/untracked it
+// returns a human-readable description and a nil error, so the caller
+// can fail loudly (judge M5) unless the user explicitly allows a
+// baseline change.
+func BaselineGitStatus(path, dir string) (string, error) {
+	if _, err := exec.Command("git", "-C", dir, "rev-parse", "--is-inside-work-tree").Output(); err != nil {
+		return "", nil // not a git repo: cannot verify, caller warns
+	}
+	out, err := exec.Command("git", "-C", dir, "status", "--porcelain", "--", path).Output()
+	if err != nil {
+		return "", fmt.Errorf("policy: git status for baseline %s: %w", path, err)
+	}
+	if strings.TrimSpace(string(out)) == "" {
+		return "", nil
+	}
+	return strings.TrimSpace(string(out)), nil
 }

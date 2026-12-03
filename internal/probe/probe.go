@@ -88,7 +88,10 @@ func Probe(host string) (model.ProbeResult, error) {
 // hybrid group is 4588, the classical group is 29); a zero CurveID means
 // "no handshake" for that offering; a zero version means "unknown version".
 //
-//   - "tls12": TLS below 1.3 was negotiated.
+//   - "tls12": TLS 1.2 was negotiated.
+//   - "tls-legacy": TLS 1.0 or 1.1 was negotiated. The probe never
+//     offers below TLS 1.2, so this only fires against a server that
+//     cannot do better — it is not lumped in with tls12 (judge m3).
 //   - "hybrid": the hybrid group was negotiated when both were offered.
 //   - "downgrade": classical was picked when both were offered, but hybrid
 //     was negotiated when offered alone.
@@ -119,7 +122,10 @@ func Probe(host string) (model.ProbeResult, error) {
 //   - "error": the hybrid-first handshake produced no negotiated group.
 func Classify(hybridFirst, hybridOnly uint16, version uint16) string {
 	if version != 0 && version < tls.VersionTLS13 {
-		return "tls12"
+		if version == tls.VersionTLS12 {
+			return "tls12"
+		}
+		return "tls-legacy"
 	}
 	if hybridFirst == 0 {
 		return "error"
@@ -202,7 +208,9 @@ func handshake(addr, serverName string, hybridOnly bool) (tls.ConnectionState, i
 	counting := &countingConn{Conn: raw}
 	cfg := &tls.Config{
 		ServerName: serverName,
-		MinVersion: tls.VersionTLS10,
+		// Never offer TLS 1.0/1.1: a scanner probing for crypto
+		// hygiene should not offer legacy versions itself (judge m3).
+		MinVersion: tls.VersionTLS12,
 		MaxVersion: tls.VersionTLS13,
 		// No Certificates: no client certificate is ever presented.
 		// InsecureSkipVerify stays false: full verification, always.

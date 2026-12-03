@@ -221,6 +221,8 @@ func TestClassify(t *testing.T) {
 		{"hybrid-only failed, classical in first", uint16(tls.X25519), 0, tls.VersionTLS13, "downgrade-candidate"},
 		{"hybrid in first, hybrid-only failed", uint16(tls.X25519MLKEM768), 0, tls.VersionTLS13, "hybrid"},
 		{"TLS 1.2 wins over group", uint16(tls.X25519), uint16(tls.X25519), tls.VersionTLS12, "tls12"},
+		{"TLS 1.0 is tls-legacy, not tls12", uint16(tls.X25519), uint16(tls.X25519), tls.VersionTLS10, "tls-legacy"},
+		{"TLS 1.1 is tls-legacy, not tls12", uint16(tls.X25519), uint16(tls.X25519), tls.VersionTLS11, "tls-legacy"},
 		{"TLS 1.2 with hybrid group offered is still tls12", uint16(tls.X25519MLKEM768), uint16(tls.X25519MLKEM768), tls.VersionTLS12, "tls12"},
 		{"no hybrid-first handshake", 0, 0, tls.VersionTLS13, "error"},
 		{"no hybrid-first handshake, unknown version", 0, 0, 0, "error"},
