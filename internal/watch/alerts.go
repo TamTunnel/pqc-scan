@@ -245,12 +245,14 @@ func corroboratedInSpan(alerts []Alert, span *PreserveSpan, history []AlertHisto
 // the span. The version is matched by range, not exactly: a
 // history entry is recorded at the version of the run that raised
 // the alert, while the alert in the file is recorded at the
-// version it was decided for — and a re-raise (e.g. after
-// alerts.json was truncated and the alert re-decided by a later
-// run) records the alert at the later version while the history
-// still holds the original one. Exact-version matching would drop
-// that honestly re-raised alert on the next gap run. A phantom
-// duplicating a genuinely raised alert's type and algorithms at
+// version it was decided for — for a re-derived prefix-step alert
+// those differ (decided for the step's version, e.g. 2.0.1, but
+// raised by a run checking a later registry, e.g. 2.0.2), so
+// exact-version matching would drop it on the next gap run. A
+// re-raise (e.g. after alerts.json was truncated and the alert
+// re-decided by a later run) appends a history entry at the later
+// version too, so the history holds both the original and the
+// re-raise entry. A phantom duplicating a genuinely raised alert's type and algorithms at
 // another version inside the span would still be preserved — but
 // it duplicates an alert that was genuinely raised, so it
 // manufactures no false weakening.
