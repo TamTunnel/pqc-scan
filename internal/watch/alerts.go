@@ -83,6 +83,60 @@ func WriteAlerts(dir, registryVersion, feedDate string, alerts []Alert, warn io.
 	return nil
 }
 
+// ClearVerificationGapAlerts removes verification-gap alerts from
+// alerts.json and alerts.md in dir, rewriting both files with the
+// remaining alerts (possibly empty). It reports whether anything
+// was removed. A missing or unreadable alerts.json is not an
+// error — there is nothing to clear — and is reported as nothing
+// removed.
+//
+// A verification-gap alert records a condition (an unverified
+// transition prefix), not an event for the recorded version: once
+// a later run fully verifies the transition — the no-op path in
+// runWatch, reached only after a re-scan re-established the
+// baseline, since a partial transition raises the gap alert and
+// skips that path — the condition is resolved and the alert must
+// not linger as a stale record. This is the only path that
+// rewrites alerts.json without a version advance; the M4
+// preservation rule still applies to every other alert type, and
+// this helper removes gap alerts only, never anything else.
+func ClearVerificationGapAlerts(dir, registryVersion, feedDate string) (bool, error) {
+	af, err := readAlertsFile(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("read alerts.json in %s: %v", dir, err)
+	}
+	kept := make([]Alert, 0, len(af.Alerts))
+	removed := 0
+	for _, a := range af.Alerts {
+		if a.Type == AlertVerificationGap {
+			removed++
+			continue
+		}
+		kept = append(kept, a)
+	}
+	if removed == 0 {
+		return false, nil
+	}
+	data, err := json.MarshalIndent(AlertsFile{
+		RegistryVersion: registryVersion,
+		FeedDate:        feedDate,
+		Alerts:          kept,
+	}, "", "  ")
+	if err != nil {
+		return false, fmt.Errorf("marshal alerts: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, AlertsJSONFileName), data, 0o644); err != nil {
+		return false, fmt.Errorf("write alerts.json: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, AlertsMDFileName), []byte(RenderAlertsMarkdown(registryVersion, feedDate, kept)), 0o644); err != nil {
+		return false, fmt.Errorf("write alerts.md: %w", err)
+	}
+	return true, nil
+}
+
 // readAlertsFile reads and parses alerts.json from the state
 // directory. os.IsNotExist is returned as-is so callers can tell
 // "no file yet" from "file present but corrupt".
@@ -162,6 +216,9 @@ func RenderAlertsMarkdown(registryVersion, feedDate string, alerts []Alert) stri
 	})
 	for _, a := range sorted {
 		fmt.Fprintf(&b, "## [%s] %s — %s\n\n", a.Severity, a.Type, strings.Join(a.AffectedAlgorithms, ", "))
+		if a.Detail != "" {
+			fmt.Fprintf(&b, "- Detail: %s\n", a.Detail)
+		}
 		if a.Family != "" {
 			fmt.Fprintf(&b, "- Family: %s\n", a.Family)
 		}
