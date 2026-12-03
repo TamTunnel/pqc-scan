@@ -213,11 +213,16 @@ func TestAgilityHybridScoresHigherThanPure(t *testing.T) {
 func TestAgilityEmptyFindings(t *testing.T) {
 	reg := testRegistry(t)
 	s := Agility(nil, nil, reg)
-	if s.Total != 50 {
-		t.Errorf("Total = %d, want 50 for empty findings", s.Total)
+	if s.Total != 0 {
+		t.Errorf("Total = %d, want 0 for empty findings (judge r2 m11: no crypto to be agile about)", s.Total)
 	}
-	if !strings.Contains(s.Reason, "no crypto found — agility unknown") {
-		t.Errorf("Reason = %q, want it to say agility is unknown", s.Reason)
+	if !strings.Contains(s.Reason, "no crypto found — agility not applicable") {
+		t.Errorf("Reason = %q, want it to say agility is not applicable", s.Reason)
+	}
+	for _, c := range []int{s.FamilyConcentration, s.HybridCoverage, s.FallbackPresence, s.SwapPath, s.VendorHSMLock} {
+		if c != 0 {
+			t.Errorf("empty-inventory component = %d, want 0", c)
+		}
 	}
 }
 

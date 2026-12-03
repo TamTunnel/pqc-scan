@@ -155,6 +155,10 @@ type ScanResult struct {
 	// reports 0 findings with non-empty SkippedFiles is not a clean
 	// bill of health. Added in fix round 2 (judge M1/m4); additive
 	// fields only — the rest of this contract is unchanged.
-	SkippedFiles []SkippedFile `json:"skipped_files,omitempty"`
-	SkippedDirs  []SkippedDir  `json:"skipped_dirs,omitempty"`
+	// No omitempty (judge r2 m7): an empty scan must write
+	// "skipped_files": [] / "skipped_dirs": [], never omit the
+	// fields — a strict downstream consumer expecting arrays breaks
+	// on the absent field exactly as it did on "findings": null.
+	SkippedFiles []SkippedFile `json:"skipped_files"`
+	SkippedDirs  []SkippedDir  `json:"skipped_dirs"`
 }

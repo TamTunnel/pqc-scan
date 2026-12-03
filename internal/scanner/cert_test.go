@@ -9,7 +9,9 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/pem"
+	"fmt"
 	"math/big"
 	"strings"
 	"testing"
@@ -349,5 +351,105 @@ func TestOpenSSHKeyExtensionless(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("want RSA-2048 finding for .ssh/id_rsa, got %+v", fs)
+	}
+}
+
+// Judge r2 M1: a purpose-named extensionless OpenSSH key — no id_
+// prefix, no _key suffix — is found by content-sniffing its PEM
+// header, not by its filename.
+func TestOpenSSHKeyPurposeNamed(t *testing.T) {
+	dir := t.TempDir()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeOpenSSHKey(t, dir, "mykey", key, "none")
+	writeOpenSSHKey(t, dir, "work_ed25519", key, "none")
+	fs := scanCerts(t, dir)
+	mustCertAlgo(t, fs, "RSA-2048", "mykey")
+	mustCertAlgo(t, fs, "RSA-2048", "work_ed25519")
+}
+
+// Judge r2 M1: an extensionless file that is not a key is recorded
+// as skipped, never silently hidden as clean.
+func TestExtensionlessNonKeyIsSkipped(t *testing.T) {
+	dir := t.TempDir()
+	writeSeed(t, dir, "NOTES", "meeting notes\nnothing to see here\n")
+	_, skipped, _, err := ScanDetailed(dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range skipped {
+		if s.File == "NOTES" {
+			return
+		}
+	}
+	t.Fatalf("want NOTES recorded in skipped_files, got %+v", skipped)
+}
+
+// pad32 left-pads b to 32 bytes (P-256 coordinates).
+func pad32(b []byte) []byte {
+	if len(b) >= 32 {
+		return b
+	}
+	out := make([]byte, 32)
+	copy(out[32-len(b):], b)
+	return out
+}
+
+// Judge r2 m1: a JWK RSA key file is parsed to its real algorithm.
+// The modulus is fingerprinted, never emitted.
+func TestJWKRSABasic(t *testing.T) {
+	dir := t.TempDir()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := base64.RawURLEncoding.EncodeToString(key.PublicKey.N.Bytes())
+	e := base64.RawURLEncoding.EncodeToString(big.NewInt(int64(key.PublicKey.E)).Bytes())
+	writeSeed(t, dir, "jwk.json", fmt.Sprintf(`{"kty":"RSA","n":%q,"e":%q,"kid":"test-key"}`, n, e))
+	fs := scanCerts(t, dir)
+	f := mustCertAlgo(t, fs, "RSA-2048", "jwk.json")
+	if f.KeySize != 2048 {
+		t.Fatalf("JWK RSA-2048 KeySize = %d, want 2048", f.KeySize)
+	}
+	if strings.Contains(f.Evidence, n) {
+		t.Fatalf("evidence must be fingerprint-only, got %q", f.Evidence)
+	}
+}
+
+// Judge r2 m1: a JWKS with an EC key and a symmetric key — the EC key
+// is parsed, the symmetric key is recorded without ever touching its
+// secret "k" parameter.
+func TestJWKSetECAndOct(t *testing.T) {
+	dir := t.TempDir()
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x := base64.RawURLEncoding.EncodeToString(pad32(ecKey.PublicKey.X.Bytes()))
+	y := base64.RawURLEncoding.EncodeToString(pad32(ecKey.PublicKey.Y.Bytes()))
+	writeSeed(t, dir, "keys.json", fmt.Sprintf(`{"keys":[{"kty":"EC","crv":"P-256","x":%q,"y":%q},{"kty":"oct","k":"c2VjcmV0LXZhbHVl"}]}`, x, y))
+	fs := scanCerts(t, dir)
+	f := mustCertAlgo(t, fs, "ECDSA-P256", "keys.json")
+	if f.Curve != "P-256" {
+		t.Fatalf("JWK EC curve = %q, want P-256", f.Curve)
+	}
+	mustCertAlgo(t, fs, "UNKNOWN-jwk-oct", "keys.json")
+	for _, f := range fs {
+		if strings.Contains(f.Evidence, "c2VjcmV0LXZhbHVl") {
+			t.Fatalf("evidence must never contain the symmetric key value, got %q", f.Evidence)
+		}
+	}
+}
+
+// A JSON file that is not a JWK (package.json) yields no cert
+// findings — the JWK branch must not misfire on ordinary JSON.
+func TestPackageJSONIsNotAJWK(t *testing.T) {
+	dir := t.TempDir()
+	writeSeed(t, dir, "package.json", `{"name":"x","dependencies":{"bcryptjs":"^3.0.0"}}`)
+	fs := scanCerts(t, dir)
+	if len(fs) != 0 {
+		t.Fatalf("package.json must yield no cert findings, got %+v", fs)
 	}
 }

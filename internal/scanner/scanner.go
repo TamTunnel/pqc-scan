@@ -239,6 +239,10 @@ const (
 // holds a private key: ~/.ssh/id_rsa, ssh_host_rsa_key, and friends
 // have no extension, and ssh-keygen's default OpenSSH keys live there
 // (judge M3). Public-key files (authorized_keys, *.pub) are not keys.
+// Filename routing alone is not enough: a purpose-named key
+// (~/.ssh/mykey, ~/.ssh/work_ed25519) matches none of these patterns
+// and was silently invisible (judge r2 M1). scanWalk therefore also
+// content-sniffs extensionless files for a PEM header — see sniffPEM.
 func looksLikeKeyFile(rel string) bool {
 	base := rel[strings.LastIndex(rel, "/")+1:]
 	if strings.Contains(base, ".") {
@@ -261,6 +265,12 @@ func kindOf(path, rel string) scanKind {
 		k |= kindCode
 	case ".pem", ".crt", ".cer", ".key", ".der":
 		k |= kindCert
+	case ".json":
+		// JWK/JWKS key files (judge r2 m1): a JSON file holding a
+		// {"kty": ...} key is a key file, not just a manifest.
+		// package.json is routed here too; scanCertFile's JWK branch
+		// finds no kty in it and emits nothing.
+		k |= kindCert
 	}
 	if looksLikeKeyFile(rel) {
 		k |= kindCert
@@ -272,12 +282,39 @@ func kindOf(path, rel string) scanKind {
 	return k
 }
 
+// sniffPEM reports whether the first bytes of the file at path
+// contain a PEM header ("-----BEGIN"). Only the header is read —
+// never key material — and only to decide routing: an extensionless
+// file with a PEM header is a key/cert file even when its name says
+// nothing (judge r2 M1: ~/.ssh/mykey, ~/.ssh/work_ed25519).
+func sniffPEM(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	buf := make([]byte, 512)
+	n, err := f.Read(buf)
+	if err != nil && n == 0 {
+		return false
+	}
+	return strings.Contains(string(buf[:n]), "-----BEGIN")
+}
+
 // scanWalk walks root once, dispatching each file's data to the
 // sub-scanners its kind selects, and records what it could not look
 // at: files that are oversized/unreadable go in skipped, skipped
 // directories in skippedDirs (with file counts). A scan that reports
 // 0 findings with non-empty skipped lists is not a clean bill of
 // health (judge m4). skip is the directory set to skip.
+//
+// Routing is by extension and filename — except extensionless files,
+// which are content-sniffed for a PEM header (judge r2 M1): a
+// purpose-named key is found, and an extensionless file that is
+// neither a key nor recognised as anything else is recorded in
+// skipped_files, never silently hidden as clean. Directory symlinks
+// are followed (judge r2 m8), with a visited-target guard against
+// loops; a symlinked file is read through the link as before.
 func scanWalk(root string, kinds scanKind, skip map[string]bool, dispatch func(path, rel string, data []byte, kind scanKind)) (skipped []model.SkippedFile, skippedDirs []model.SkippedDir, err error) {
 	skipped = []model.SkippedFile{}
 	skippedDirs = []model.SkippedDir{}
@@ -285,9 +322,29 @@ func scanWalk(root string, kinds scanKind, skip map[string]bool, dispatch func(p
 	if err != nil {
 		return skipped, skippedDirs, err
 	}
+	// visited holds the resolved paths of directories already walked,
+	// so a symlink loop cannot recurse forever.
+	visited := map[string]bool{}
+	if resolved, err := filepath.EvalSymlinks(root); err == nil {
+		visited[resolved] = true
+	}
 	visit := func(path, rel string) {
 		k := kindOf(path, rel) & kinds
 		if k == 0 {
+			// Nothing recognises this file by name. Extensionless
+			// files get one more chance, by content (judge r2 M1).
+			if kinds&kindCert != 0 && !strings.Contains(filepath.Base(path), ".") {
+				if sniffPEM(path) {
+					data, rerr := readCapped(path, maxCodeBytes)
+					if rerr != nil {
+						skipped = append(skipped, model.SkippedFile{File: rel, Reason: skipReason(path, rerr)})
+						return
+					}
+					dispatch(path, rel, data, kindCert)
+					return
+				}
+				skipped = append(skipped, model.SkippedFile{File: rel, Reason: "extensionless file, not recognised as code, certificate, key, or manifest"})
+			}
 			return
 		}
 		data, rerr := readCapped(path, maxCodeBytes)
@@ -302,33 +359,58 @@ func scanWalk(root string, kinds scanKind, skip map[string]bool, dispatch func(p
 		return skipped, skippedDirs, nil
 	}
 	var skippedPaths []string
-	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, werr error) error {
-		if werr != nil {
-			// Unreadable entry: record it, do not abort the walk.
-			rel, rerr := filepath.Rel(root, path)
-			if rerr == nil && !d.IsDir() {
-				skipped = append(skipped, model.SkippedFile{File: filepath.ToSlash(rel), Reason: "unreadable: " + werr.Error()})
-			}
-			return nil
-		}
-		if d.IsDir() {
-			if path != root && skip[d.Name()] {
-				rel, rerr := filepath.Rel(root, path)
-				if rerr == nil {
-					skippedPaths = append(skippedPaths, path)
-					_ = rel
-				}
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		rel, rerr := filepath.Rel(root, path)
+	var walk func(dir, relPrefix string)
+	walk = func(dir, relPrefix string) {
+		entries, rerr := os.ReadDir(dir)
 		if rerr != nil {
-			return nil
+			skipped = append(skipped, model.SkippedFile{File: relPrefix, Reason: "unreadable directory: " + rerr.Error()})
+			return
 		}
-		visit(path, filepath.ToSlash(rel))
-		return nil
-	})
+		for _, e := range entries {
+			path := filepath.Join(dir, e.Name())
+			rel := e.Name()
+			if relPrefix != "" {
+				rel = relPrefix + "/" + e.Name()
+			}
+			if e.IsDir() {
+				if skip[e.Name()] {
+					skippedPaths = append(skippedPaths, path)
+					continue
+				}
+				walk(path, rel)
+				continue
+			}
+			if e.Type()&fs.ModeSymlink != 0 {
+				target, terr := filepath.EvalSymlinks(path)
+				if terr != nil {
+					skipped = append(skipped, model.SkippedFile{File: rel, Reason: "unreadable symlink: " + terr.Error()})
+					continue
+				}
+				ti, terr := os.Stat(target)
+				if terr != nil {
+					skipped = append(skipped, model.SkippedFile{File: rel, Reason: "unreadable symlink target: " + terr.Error()})
+					continue
+				}
+				if ti.IsDir() {
+					if skip[e.Name()] {
+						skippedPaths = append(skippedPaths, path)
+						continue
+					}
+					if visited[target] {
+						skipped = append(skipped, model.SkippedFile{File: rel, Reason: "symlink loop: target already visited"})
+						continue
+					}
+					visited[target] = true
+					walk(target, rel)
+					continue
+				}
+				// Symlink to a file: fall through to visit, which
+				// reads through the link as before.
+			}
+			visit(path, rel)
+		}
+	}
+	walk(root, "")
 	// Count the files inside each skipped directory (entries only, no
 	// content read) so the report can say how much was not looked at.
 	for _, p := range skippedPaths {
@@ -338,7 +420,7 @@ func scanWalk(root string, kinds scanKind, skip map[string]bool, dispatch func(p
 		}
 		skippedDirs = append(skippedDirs, model.SkippedDir{Dir: filepath.ToSlash(rel), Files: countFilesUnder(p)})
 	}
-	return skipped, skippedDirs, err
+	return skipped, skippedDirs, nil
 }
 
 // countFilesUnder counts files under dir without reading any content.
