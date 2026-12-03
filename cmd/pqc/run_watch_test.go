@@ -2045,6 +2045,117 @@ func TestWatchVerificationGapAlert(t *testing.T) {
 	}
 }
 
+func TestWatchGapOnRecordRequiresCorroboration(t *testing.T) {
+	// m1 (judge r9): the gap alert's "on record" lookup trusted
+	// a history entry at face value — it is the one history
+	// consumer that did not corroborate against signed material
+	// or the artifact. A single forged history entry
+	// (status-change HQC-256 at 2.0.2) in an otherwise honest
+	// state made the gap alert claim the weakening "was already
+	// raised" when it was never raised anywhere and no such
+	// alert exists in alerts.json. After the fix the lookup
+	// counts a history entry only if the named alert is also
+	// present in alerts.json or in the run's own newAlerts, so
+	// the forged run must truthfully say 0 on record. The
+	// setup mirrors the judge repro in
+	// TestWatchVerificationGapAlert, with the forged entry
+	// added to the otherwise honest state.
+	isolateHome(t)
+
+	yaml201 := bumpVersion(loadEmbeddedYAML(t), "2.0.1")
+	yaml202c := bumpVersion(loadEmbeddedYAML(t), "2.0.2")
+	yaml202c = withFeedManifest(t, yaml202c, "2.0.2", "2026-12-03", "2.0.1", sha256HexOf(yaml201))
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyFile := writeKeyFile(t, pub)
+
+	// Forged state at 2.0.1 from a scratch baseline (real
+	// 2.0.1 bytes, correct feed_hash, empty history), as in
+	// TestWatchVerificationGapAlert — then forge one history
+	// entry claiming the HQC-256 weakening was already raised
+	// at 2.0.2.
+	scan, _ := seedWatchScan(t)
+	scratchStore := t.TempDir()
+	installFeed(t, scratchStore, pub, priv, yaml201)
+	scratchDir := t.TempDir()
+	code, _, errOut := capture(t, func() int {
+		return runWatch([]string{"--scan", scan, "--store", scratchStore, "--verify-key", keyFile, "--state", scratchDir})
+	})
+	if code != 0 {
+		t.Fatalf("scratch baseline exit = %d, want 0: %s", code, errOut)
+	}
+	forgedDir := t.TempDir()
+	for _, name := range []string{"watch-state.json", "last-registry.yaml"} {
+		raw, rerr := os.ReadFile(filepath.Join(scratchDir, name))
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		writeFile(t, filepath.Join(forgedDir, name), string(raw))
+	}
+	forgedState := readWatchState(t, forgedDir)
+	forgedState.AlertHistory = append(forgedState.AlertHistory, watch.AlertHistoryEntry{
+		Date:               "2026-12-03",
+		RegistryVersion:    "2.0.2",
+		AlertType:          watch.AlertStatusChange,
+		AffectedAlgorithms: []string{"HQC-256"},
+	})
+	forgedBytes, err := json.MarshalIndent(forgedState, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(forgedDir, "watch-state.json"), string(forgedBytes))
+	// Re-score the scan under 2.0.0 (simulated older scan).
+	raw, rerr := os.ReadFile(scan)
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	writeFile(t, scan, strings.Replace(string(raw), `"registry_version": "2.0.1"`, `"registry_version": "2.0.0"`, 1))
+
+	mainStore := t.TempDir()
+	installFeed(t, mainStore, pub, priv, yaml202c)
+	code, out, errOut := capture(t, func() int {
+		return runWatch([]string{"--scan", scan, "--store", mainStore, "--verify-key", keyFile, "--state", forgedDir})
+	})
+	if code != 1 {
+		t.Fatalf("forged-entry run exit = %d, want 1 (verification-gap alert): %s", code, errOut)
+	}
+	mustContain(t, out, "verification-gap", "forged-entry stdout")
+	// The phantom must not be named as on record: the gap
+	// text must say nothing was raised for the unchecked step,
+	// even though the history claims otherwise.
+	mustContain(t, out, "0 alert(s) on record", "forged-entry stdout")
+	mustContain(t, out, "was never raised", "forged-entry stdout")
+	if strings.Contains(out, "status-change HQC-256") {
+		t.Errorf("forged-entry stdout names the phantom alert as on record: %s", out)
+	}
+	af := readAlerts(t, forgedDir)
+	if len(af.Alerts) != 1 || af.Alerts[0].Type != watch.AlertVerificationGap {
+		t.Fatalf("forged-entry alerts.json = %+v, want exactly 1 verification-gap alert", af.Alerts)
+	}
+	if !strings.Contains(af.Alerts[0].Detail, "0 alert(s) on record") {
+		t.Errorf("forged-entry alerts.json detail = %q, want it to state 0 alert(s) on record", af.Alerts[0].Detail)
+	}
+	if strings.Contains(af.Alerts[0].Detail, "HQC-256") {
+		t.Errorf("forged-entry alerts.json detail names the phantom alert: %q", af.Alerts[0].Detail)
+	}
+	// A second run repeats the gap alert and still says 0 —
+	// the forged entry is in the history on every run, so a
+	// lookup that trusted it would lie every time.
+	code, out, _ = capture(t, func() int {
+		return runWatch([]string{"--scan", scan, "--store", mainStore, "--verify-key", keyFile, "--state", forgedDir})
+	})
+	if code != 1 {
+		t.Fatalf("second forged-entry run exit = %d, want 1 (gap alert repeats): %s", code, out)
+	}
+	mustContain(t, out, "0 alert(s) on record", "second forged-entry stdout")
+	if strings.Contains(out, "status-change HQC-256") {
+		t.Errorf("second forged-entry stdout names the phantom alert as on record: %s", out)
+	}
+}
+
 func TestWatchVerificationGapClearsOnRescan(t *testing.T) {
 	// P1 (judge r5): the verification-gap alert is a persistent
 	// condition, not a one-time event — it clears only when the
