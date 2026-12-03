@@ -165,10 +165,42 @@ version, feed date, and previous hash must agree with the signed
 registry bytes, and any disagreement is a loud refusal — and the
 rollback checks compare the signed registry version, not the state's
 copy of it. The watch state's recorded registry is bound the same
-way: `last-registry.yaml` must hash (semantically) to the `feed_hash`
-recorded in `watch-state.json`, or the run refuses loudly — a forged
-recorded registry cannot manufacture an empty diff and silence an
-alert. A store
+way, and the binding terminates in the signed feed chain — not in
+another unauthenticated file. The recorded registry's own version
+must agree with the state's (the two are written together, so a
+disagreement is tampering), and when the active feed names the
+recorded version as its predecessor, the recorded bytes must hash
+(SHA-256 of the exact bytes) to the manifest's `previous_hash` —
+a consistent forgery of `last-registry.yaml` AND `feed_hash` (both
+attacker-controlled) still fails, because neither is bound to the
+other; both are bound to the signed chain. The same principle
+governs de-dup and the alert artifact: an alert counts as raised
+only when it is recorded in BOTH the alert history in
+`watch-state.json` and `alerts.json`. A history entry with no
+matching alert in `alerts.json` is re-raised with a loud warning
+(a forged history entry cannot suppress a real alert), and a
+truncated or corrupt `alerts.json` that disagrees with the history
+is re-derived and restored, never silently accepted. When the state
+claims a transition the stored scan never saw (the state's version
+is newer than the scan's), the run re-derives that transition from
+signed material — the embedded registry, when it is the registry the
+scan was scored under, else when it is the previous feed's registry
+— and re-raises every alert it warranted that is not recorded in
+both artifacts; a transition whose old registry is not available
+from signed material is refused loudly (delete the state directory
+to re-establish a baseline, or re-scan under the current registry).
+Residuals, stated plainly: (a) an explicit `--registry` file is not
+a feed, so the `previous_hash` binding does not apply to a registry
+recorded from one — the `feed_hash` check stands, and the
+recorded-transition verification is the backstop; (b) when the scan
+predates the previous feed, only the most recent step of the
+transition is verified from signed material — a downgrade in the
+unverified prefix (between the scan's version and the previous
+feed) cannot be checked, because only the previous feed's hash, not
+its bytes, survives; (c) when the scan was re-scored past the
+recorded transition, the old registry is no longer available from
+signed material, so a history/`alerts.json` mismatch on that version
+warns loudly rather than re-raising what cannot be recomputed. A store
 whose files were edited, re-signed by another key, or rolled back
 after install is refused loudly, never silently used — and version
 monotonicity holds at load too: `watch` refuses a registry (store
@@ -185,7 +217,13 @@ than the one that raised alerts, never clears the alert record:
 version strictly advanced past the version it records — otherwise the
 prior alerts are preserved and the run warns loudly. A corrupt
 `alerts.json` is never silently rewritten: the run warns loudly and
-the alert history in `watch-state.json` remains the durable record.
+re-derives the alert set from signed material, restoring the record
+rather than leaving the corrupt file as the record — and the
+feed-verification-failed alert is re-derived from the store's actual
+verification outcome and the recorded history, not from the stored
+`last_error` flag alone: clearing that flag warns loudly while the
+alert stands, and re-raises the alert (citing the history record)
+if the artifact no longer holds it.
 
 **Key rotation (pinned key, rotation via release).** The maintainer
 public key is pinned in the binary and published as `registry.pub`.
