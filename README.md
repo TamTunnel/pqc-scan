@@ -143,7 +143,11 @@ bypasses only this check, warns loudly, and the gap is recorded in
 `feed-state.json`); (4) the feed parses under the strict registry
 parser (unknown fields, bad replacement candidates, and a confidence
 value without `confidence_source`/`confidence_date` are load errors);
-(5) no algorithm in the user's inventory is removed; (6) the feed date
+(5) no algorithm in the user's inventory is removed — when
+`registry update --scan <scan.json>` names the inventory; without
+`--scan` check 5 is skipped at install time and W-12 is the backstop
+(watch/rescore refuse a registry that no longer covers the stored
+inventory); (6) the feed date
 is not more than 24h in the future. The store holds `registry.yaml`,
 `registry.yaml.sig`, and `feed-state.json`; the state also records
 the public key the feed verified under (the fingerprint alone is too

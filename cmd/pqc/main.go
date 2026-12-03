@@ -63,7 +63,7 @@ Usage:
   pqc check --baseline file [--baseline-ref ref] [--allow-baseline-change] [--allow-status-override] [--policy file] [--registry file] <root>
   pqc diff --baseline file [--baseline-ref ref] [--allow-baseline-change] [--registry file] <root>
   pqc report --scan file [--out dir]
-  pqc registry update <path-or-url> [--store dir] [--verify-key file] [--allow-feed-gap]
+  pqc registry update <path-or-url> [--store dir] [--verify-key file] [--allow-feed-gap] [--scan file]
   pqc rescore --scan file [--registry file] [--store dir] [--old-registry file] [--out dir]
   pqc watch --scan file [--state dir] [--store dir] [--registry file] [--verify-key file]
   pqc version
@@ -115,7 +115,10 @@ registry update
         future date) and install it as the active registry in the feed
         store (default $HOME/.pqc). A local path makes no network call;
         a URL is fetched only when the user passes one. A refused feed
-        keeps the old registry.
+        keeps the old registry. --scan <scan.json> wires check 5 to that
+        scan's inventory; without it check 5 is skipped at install time
+        and watch/rescore refuse a registry that drops a stored
+        algorithm instead (W-12).
 rescore re-run Mosca + agility + planner on a STORED scan.json with a
         (new) registry, without re-scanning or re-probing; writes
         re-scored outputs plus rescore-diff.json into --out (default

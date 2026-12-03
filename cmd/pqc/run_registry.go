@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/tamtunnel/pqc-scan/internal/model"
 	"github.com/tamtunnel/pqc-scan/internal/registry"
 )
 
@@ -18,7 +19,7 @@ import (
 // args[1:] of the top-level command, i.e. everything after
 // "registry".
 //
-//	pqc registry update <path-or-url> [--store dir] [--verify-key file] [--allow-feed-gap]
+//	pqc registry update <path-or-url> [--store dir] [--verify-key file] [--allow-feed-gap] [--scan file]
 //
 // A local path makes no network call. A URL (http/https) is fetched
 // with the default HTTP client (which honours proxy env); the
@@ -26,32 +27,39 @@ import (
 // failure is loud with no fallback to any cached feed. A local path's
 // signature is the sibling file (<path>.sig). The feed is verified
 // (signature, version monotonicity, hash chain, strict parser,
-// inventory removal — skipped here, the update has no inventory to
-// protect — feed date) and only then installed into the store
-// (default $HOME/.pqc). On success it prints the installed version
-// and hash; on failure it prints the failed check to stderr, exits 1,
-// and the old store is kept.
+// inventory removal, feed date) and only then installed into the
+// store (default $HOME/.pqc). On success it prints the installed
+// version and hash; on failure it prints the failed check to stderr,
+// exits 1, and the old store is kept.
+//
+// Check 5 (inventory removal) needs an inventory to protect: pass
+// --scan <scan.json> and the feed is refused when it removes any
+// algorithm the scan's inventory uses. Without --scan, check 5 is
+// skipped at install time — the update has no inventory to protect
+// — and W-12 is the backstop: watch and rescore refuse a registry
+// that no longer covers the stored inventory (m1, judge r7).
 //
 // Exit codes: 0 installed, 1 verification/install failure, 2 bad
 // flags or usage.
 func runRegistry(args []string) int {
 	if len(args) == 0 || args[0] != "update" {
-		fmt.Fprintf(stderr, "pqc registry: usage: pqc registry update <path-or-url> [--store dir] [--verify-key file] [--allow-feed-gap]\n")
+		fmt.Fprintf(stderr, "pqc registry: usage: pqc registry update <path-or-url> [--store dir] [--verify-key file] [--allow-feed-gap] [--scan file]\n")
 		return 2
 	}
 	fs := newFlagSet("registry update")
 	storeDir := fs.String("store", "", "store directory (default $HOME/.pqc)")
 	verifyKeyFile := fs.String("verify-key", "", "base64 public-key file to verify against instead of the embedded maintainer key")
 	allowGap := fs.Bool("allow-feed-gap", false, "accept a feed whose previous_hash does not match the last-applied feed (loud warning; the gap is recorded in feed-state.json)")
-	pos, err := parseFlags(fs, args[1:], map[string]bool{"store": true, "verify-key": true})
+	scanFile := fs.String("scan", "", "scan.json whose inventory check 5 protects (refuse a feed that removes any algorithm the scan uses); without it check 5 is skipped and W-12 is the backstop")
+	pos, err := parseFlags(fs, args[1:], map[string]bool{"store": true, "verify-key": true, "scan": true})
 	if err != nil {
 		fmt.Fprintf(stderr, "pqc registry update: %v\n", err)
-		fmt.Fprintf(stderr, "pqc registry: usage: pqc registry update <path-or-url> [--store dir] [--verify-key file] [--allow-feed-gap]\n")
+		fmt.Fprintf(stderr, "pqc registry: usage: pqc registry update <path-or-url> [--store dir] [--verify-key file] [--allow-feed-gap] [--scan file]\n")
 		return 2
 	}
 	if len(pos) != 1 {
 		fmt.Fprintf(stderr, "pqc registry update: exactly one <path-or-url> is required\n")
-		fmt.Fprintf(stderr, "pqc registry: usage: pqc registry update <path-or-url> [--store dir] [--verify-key file] [--allow-feed-gap]\n")
+		fmt.Fprintf(stderr, "pqc registry: usage: pqc registry update <path-or-url> [--store dir] [--verify-key file] [--allow-feed-gap] [--scan file]\n")
 		return 2
 	}
 	src := pos[0]
@@ -97,7 +105,23 @@ func runRegistry(args []string) int {
 		sigPath = src + ".sig"
 	}
 
-	state, err := registry.InstallFeed(feedPath, sigPath, store, key, *allowGap, nil)
+	// Check 5's inventory (m1, judge r7): when --scan is given,
+	// the feed is refused if it removes any algorithm the scan's
+	// inventory uses. Without --scan there is no inventory to
+	// protect at install time and check 5 is skipped; W-12 is
+	// the backstop (watch/rescore refuse a registry that no
+	// longer covers the stored inventory).
+	var inventoryIDs map[string]bool
+	if *scanFile != "" {
+		stored, serr := loadStoredScan(*scanFile)
+		if serr != nil {
+			fmt.Fprintf(stderr, "pqc registry update: %v\n", serr)
+			return 1
+		}
+		inventoryIDs = inventoryIDsOf(stored)
+	}
+
+	state, err := registry.InstallFeed(feedPath, sigPath, store, key, *allowGap, inventoryIDs)
 	if err != nil {
 		// The error names the failed check (or the missing .sig, or
 		// the inconsistent store). The old store is kept.
@@ -131,6 +155,17 @@ func resolveVerifyKey(verifyKeyFile string) ([]byte, error) {
 		return nil, fmt.Errorf("--verify-key %s is %d bytes, want a 32-byte Ed25519 public key", verifyKeyFile, len(raw))
 	}
 	return raw, nil
+}
+
+// inventoryIDsOf returns the distinct algorithm IDs in a stored
+// scan — the inventory check 5 guards against removing. It is
+// the same inventory W-12 re-derives at watch/rescore time.
+func inventoryIDsOf(stored model.ScanResult) map[string]bool {
+	ids := make(map[string]bool, len(stored.Findings))
+	for _, f := range stored.Findings {
+		ids[f.Algorithm] = true
+	}
+	return ids
 }
 
 // isFeedURL reports whether src is an http/https URL (a local path
