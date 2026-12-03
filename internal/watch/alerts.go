@@ -19,7 +19,12 @@ import (
 // nothing, so a stale alert set can never linger past a version
 // bump. A pure no-op re-run against the same version (same semantic
 // hash, no new alerts) leaves it untouched: it already describes
-// that version's alerts. History lives in watch-state.json, not here.
+// that version's alerts. When a run derives new alerts while prior
+// alerts stand for a version the checked registry did not strictly
+// advance past, the file holds the union of the two (WriteAlerts
+// merges them) — a repeating alert never evicts an already-raised
+// alert from the artifact. History lives in watch-state.json, not
+// here.
 type AlertsFile struct {
 	RegistryVersion string  `json:"registry_version"`
 	FeedDate        string  `json:"feed_date"`
@@ -31,15 +36,28 @@ type AlertsFile struct {
 // never writes key material: alerts carry provenance (version,
 // source, dates), never keys.
 //
-// Preservation (M4): a non-empty alerts.json is never overwritten
-// with an empty set unless the registry version strictly advanced
-// past the version the existing file records. A run that derives no
-// new alerts — because the registry moved backward, because its
-// content was swapped under the same version, or because an
-// explicit --registry points at an older registry — preserves the
+// Preservation / merge (M4, P4 judge r8): a non-empty alerts.json is
+// never overwritten with an empty set unless the registry version
+// strictly advanced past the version the existing file records. A run
+// that derives no new alerts -- because the registry moved backward,
+// because its content was swapped under the same version, or because an
+// explicit --registry points at an older registry -- preserves the
 // prior alerts and warns loudly, instead of clearing the alert
-// record. The alert history in watch-state.json keeps the full
-// record either way; this rule protects the artifact CI uploads.
+// record. And a run that DOES derive new alerts while prior alerts
+// stand does not overwrite with only the new ones either: the file
+// holds the union of the new alerts and the prior ones (a new alert
+// replaces the prior entry with the same dedup key -- its detail is
+// current), sorted by dedup key so the file is stable across runs.
+// Without the merge, a repeating alert (the verification-gap alert,
+// by design) evicted an already-raised alert from the artifact on
+// every second run -- alerts.json oscillated between full disclosure
+// and a gap-only record, and the next run flagged the tool's own
+// output as tampered and re-raised the evicted alert. The alert
+// history in watch-state.json keeps the full record either way; this
+// rule protects the artifact CI uploads. The only ways an alert
+// leaves the file are a strict version advance (the prior alerts
+// are superseded) or the re-scan clearing of verification-gap alerts
+// (ClearVerificationGapAlerts).
 //
 // Corruption (m1): an existing alerts.json that cannot be parsed
 // warns loudly and is never silently rewritten — the warning names
@@ -58,10 +76,23 @@ func WriteAlerts(dir, registryVersion, feedDate string, alerts []Alert, warn io.
 		return fmt.Errorf("create state dir: %w", err)
 	}
 	if existing, err := readAlertsFile(dir); err == nil && len(existing.Alerts) > 0 {
-		if len(alerts) == 0 && existing.RegistryVersion != "" &&
-			registry.CompareVersions(registryVersion, existing.RegistryVersion) <= 0 {
+		if registry.CompareVersions(registryVersion, existing.RegistryVersion) > 0 {
+			// Strict version advance: the prior alerts are
+			// superseded -- fall through and write only the new
+			// set (possibly empty).
+		} else if len(alerts) == 0 {
 			fmt.Fprintf(warn, "pqc watch: WARNING: preserving %d prior alert(s) in alerts.json (registry %s) instead of clearing them — the checked registry %s did not strictly advance past them\n", len(existing.Alerts), existing.RegistryVersion, registryVersion)
 			return nil
+		} else {
+			alerts = mergeAlerts(alerts, existing.Alerts)
+			// Never regress the file's recorded version: a run
+			// checking an older registry must not rewind the
+			// version the alert set is recorded for, or a later
+			// run at the recorded version would clear the set
+			// on a "strict advance" that is not one.
+			if registry.CompareVersions(existing.RegistryVersion, registryVersion) > 0 {
+				registryVersion, feedDate = existing.RegistryVersion, existing.FeedDate
+			}
 		}
 	} else if err != nil && !os.IsNotExist(err) {
 		fmt.Fprintf(warn, "pqc watch: WARNING: alerts.json in %s is unreadable (%v) — its prior contents could not be verified; writing the freshly derived alert set\n", dir, err)
@@ -81,6 +112,29 @@ func WriteAlerts(dir, registryVersion, feedDate string, alerts []Alert, warn io.
 		return fmt.Errorf("write alerts.md: %w", err)
 	}
 	return nil
+}
+
+// mergeAlerts returns the union of newAlerts and prior, deduplicated
+// by DedupKey (a new alert replaces the prior entry with the same key
+// -- its detail is current), sorted by dedup key so the file is
+// stable across runs: the same standing set reads the same way on
+// every run instead of flipping order with whichever alert the run
+// happened to derive.
+func mergeAlerts(newAlerts, prior []Alert) []Alert {
+	merged := append([]Alert(nil), newAlerts...)
+	seen := map[string]bool{}
+	for _, a := range merged {
+		seen[DedupKey(a)] = true
+	}
+	for _, a := range prior {
+		if seen[DedupKey(a)] {
+			continue
+		}
+		seen[DedupKey(a)] = true
+		merged = append(merged, a)
+	}
+	sort.Slice(merged, func(i, j int) bool { return DedupKey(merged[i]) < DedupKey(merged[j]) })
+	return merged
 }
 
 // ClearVerificationGapAlerts removes verification-gap alerts from
