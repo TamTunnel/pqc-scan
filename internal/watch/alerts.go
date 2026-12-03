@@ -47,6 +47,14 @@ type AlertsFile struct {
 // empty To preserves nothing; a span with an empty From (an
 // unversioned scan's unchecked step is "the step before To")
 // preserves everything at or below To.
+//
+// Corroboration (m1, judge r11): a span-preserved alert must
+// have a corroborating entry in the state's alert history (same
+// type and affected algorithms, recorded inside the span — see
+// corroboratedInSpan). alerts.json alone is a claim: a phantom
+// planted in the file with no history entry must not be carried
+// into the new version's file by the merge, or the artifact
+// would stand behind a weakening that was never raised.
 type PreserveSpan struct {
 	From, To string
 }
@@ -55,6 +63,14 @@ type PreserveSpan struct {
 // directory, carrying the current alert set (possibly empty). It
 // never writes key material: alerts carry provenance (version,
 // source, dates), never keys.
+//
+// history is the state's alert history (nil when there is no
+// state — a first run, or damaged state): it corroborates the
+// span-preserved merge (see below). Callers with preserve != nil
+// always have a state; a nil history preserves nothing in the
+// span, which is the safe direction when the state cannot vouch
+// for the prior alerts — the gap alert still fires, and any live
+// weakening the run can re-decide is raised by the run itself.
 //
 // Preservation / merge (M4, P4 judge r8): a non-empty alerts.json is
 // never overwritten with an empty set unless the registry version
@@ -92,13 +108,24 @@ type PreserveSpan struct {
 // and clear with it when the gap clears on re-scan (see
 // ClearVerificationGapAlerts).
 //
+// Corroboration bound (m1, judge r11): the span merge carries
+// forward only alerts corroborated by the state's alert history
+// (see corroboratedInSpan) — a phantom planted in alerts.json
+// alone, with no history entry, is dropped on the advancing
+// write instead of standing in the new version's file. The bound
+// applies only to this version-advancing write: repeat and no-op
+// runs preserve the file as-is (see below), so a phantom planted
+// directly in the current version's file stands until re-scan —
+// but it is never named by the gap text, which corroborates the
+// same way, and it manufactures no silence.
+//
 // Corruption (m1): an existing alerts.json that cannot be parsed
 // warns loudly and is never silently rewritten — the warning names
 // the file, and the new set (freshly derived by the caller) is what
 // gets written. Warnings go to warn — the caller's stderr writer,
 // so they are captured by the command's output handling rather than
 // bypassing it; a nil warn falls back to os.Stderr.
-func WriteAlerts(dir, registryVersion, feedDate string, alerts []Alert, preserve *PreserveSpan, warn io.Writer) error {
+func WriteAlerts(dir, registryVersion, feedDate string, alerts []Alert, preserve *PreserveSpan, history []AlertHistoryEntry, warn io.Writer) error {
 	if warn == nil {
 		warn = os.Stderr
 	}
@@ -114,10 +141,14 @@ func WriteAlerts(dir, registryVersion, feedDate string, alerts []Alert, preserve
 			// superseded -- except alerts recorded inside the
 			// preserved span (m2, judge r10), which stand
 			// while the verification gap covering their step
-			// stands. Fall through and write the (possibly
+			// stands — and only when the state's history
+			// corroborates them (m1, judge r11): a phantom
+			// planted in alerts.json alone is dropped here
+			// instead of being carried into the new version's
+			// file. Fall through and write the (possibly
 			// merged) set.
 			if preserve != nil {
-				alerts = mergeAlerts(alerts, inSpan(existing.Alerts, preserve))
+				alerts = mergeAlerts(alerts, corroboratedInSpan(existing.Alerts, preserve, history))
 			}
 		} else if len(alerts) == 0 {
 			fmt.Fprintf(warn, "pqc watch: WARNING: preserving %d prior alert(s) in alerts.json (registry %s) instead of clearing them — the checked registry %s did not strictly advance past them\n", len(existing.Alerts), existing.RegistryVersion, registryVersion)
@@ -189,6 +220,69 @@ func inSpan(alerts []Alert, span *PreserveSpan) []Alert {
 		}
 	}
 	return kept
+}
+
+// corroboratedInSpan returns the alerts inside span that have a
+// corroborating entry in history: same alert type and affected
+// algorithms, with the history entry recorded inside the span.
+// (m1, judge r11.) A phantom planted in alerts.json alone has no
+// history entry at all, so it is dropped — the span merge must
+// not carry an uncorroborated alert into the new version's file,
+// or the artifact would stand behind a weakening that was never
+// raised.
+func corroboratedInSpan(alerts []Alert, span *PreserveSpan, history []AlertHistoryEntry) []Alert {
+	var kept []Alert
+	for _, a := range inSpan(alerts, span) {
+		if corroboratedByHistory(a, history, span) {
+			kept = append(kept, a)
+		}
+	}
+	return kept
+}
+
+// corroboratedByHistory reports whether history holds an entry
+// for the same alert: same type and affected set, recorded inside
+// the span. The version is matched by range, not exactly: a
+// history entry is recorded at the version of the run that raised
+// the alert, while the alert in the file is recorded at the
+// version it was decided for — and a re-raise (e.g. after
+// alerts.json was truncated and the alert re-decided by a later
+// run) records the alert at the later version while the history
+// still holds the original one. Exact-version matching would drop
+// that honestly re-raised alert on the next gap run. A phantom
+// duplicating a genuinely raised alert's type and algorithms at
+// another version inside the span would still be preserved — but
+// it duplicates an alert that was genuinely raised, so it
+// manufactures no false weakening.
+func corroboratedByHistory(a Alert, history []AlertHistoryEntry, span *PreserveSpan) bool {
+	for _, h := range history {
+		if h.AlertType != a.Type || !sameAlgorithms(h.AffectedAlgorithms, a.AffectedAlgorithms) {
+			continue
+		}
+		if registry.CompareVersions(h.RegistryVersion, span.From) >= 0 &&
+			registry.CompareVersions(h.RegistryVersion, span.To) <= 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// sameAlgorithms reports whether two affected-algorithm sets are
+// equal as sets (order-insensitive).
+func sameAlgorithms(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	sa := append([]string(nil), a...)
+	sb := append([]string(nil), b...)
+	sort.Strings(sa)
+	sort.Strings(sb)
+	for i := range sa {
+		if sa[i] != sb[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // ClearVerificationGapAlerts removes verification-gap alerts from
