@@ -109,7 +109,7 @@ Three commands, no daemon, no server, no SaaS. The schedule is yours
   feed and install it as the active registry in the feed store
   (default `$HOME/.pqc`). A local path makes no network call; a URL
   is fetched only when the user passes one.
-- **`pqc rescore --scan scan.json [--registry file]`** — re-run Mosca
+- **`pqc rescore --scan scan.json [--registry file] [--store dir] [--verify-key file]`** — re-run Mosca
   + agility + planner on the *stored* scan with the (new) registry,
   without re-scanning or re-probing; writes re-scored outputs plus
   `rescore-diff.json` into `rescore/` next to the input (the input is
@@ -235,19 +235,32 @@ Action) — it repeats on every run until the user re-scans under the
 current registry — deleting the state does not clear it: the next
 run refuses loudly (no prior registry state to compare against)
 until a baseline is re-established with `--registry` — and it
-states whether the unchecked span has any alert on record in the
-alert history — the lookup matches material registry weakenings
-recorded anywhere in [step end, active version], because an alert
-re-derived at a later version is recorded at the active version,
-not at the step's end; the gap alert itself and feed-verification
-failures do not count as on-record weakenings — so the honest case
-(the weakening was already raised) is distinguishable from the
-forged case (it never was). A warning alone could not do
-that: its text is identical in both cases, and an exit-code-only
-pipeline never reads it. The honest lagging-scan flow therefore
-exits 1 with the gap alert until re-scanned — the verified suffix
-is still reported alongside it, but a clean suffix never launders
-an unchecked prefix into a bare "no alerts".
+states whether the unchecked span has any alert currently on
+record in the alert artifact — the lookup matches material registry
+weakenings recorded anywhere in [step end, active version], because
+an alert re-derived at a later version is recorded at the active
+version, not at the step's end; the gap alert itself and
+feed-verification failures do not count as on-record weakenings —
+so the honest case (the weakening was already raised and still
+stands in the artifact) is distinguishable from the forged case
+(nothing currently stands for that step). A warning alone could not
+do that: its text is identical in both cases, and an exit-code-only
+pipeline never reads it. The 0-case wording states only what
+currently stands — "0 alert(s) currently on record for that step" —
+never a claim about the past: an alert genuinely raised and later
+superseded out of the artifact by a strict version advance (e.g. a
+weakening restored at the next version, recorded outside the step's
+span) is no longer named on later runs, and saying it "was never
+raised" would be false (the history still holds it). Alerts
+recorded inside the unchecked span are different: they stand in
+the artifact while the gap stands — the strict version advance
+does not supersede them, because the suffix re-derivation cannot
+re-decide a step it never verified — and they clear with the gap
+when a re-scan fully verifies the transition. The honest
+lagging-scan flow therefore exits 1 with the gap alert until
+re-scanned — the verified suffix is still reported alongside it,
+but a clean suffix never launders an unchecked prefix into a bare
+"no alerts".
 Residuals, stated plainly: (a) the `previous_hash` binding applies
 whenever the active feed names the recorded version as its
 predecessor, whatever the recorded source — an explicit `--registry`
@@ -276,8 +289,27 @@ current registry to fully verify);
 (c) when the scan was re-scored past the recorded transition, the
 old registry is no longer available from signed material, so a
 history/`alerts.json` mismatch on that version warns loudly rather
-than re-raising what cannot be recomputed. A store
-whose files were edited, re-signed by another key, or rolled back
+than re-raising what cannot be recomputed.
+(d) a state writer who forges BOTH `watch-state.json` (a history
+entry claiming a weakening was raised) and `alerts.json` (a matching
+phantom alert) defeats the gap alert's discrimination: the gap text
+then claims the phantom "was already raised" on every run, and the
+phantom survives re-scan clearing as a standing alert in an exit-0
+run (it is recorded at the current version, so the re-scan's
+stale-drop — which only drops alerts older than the recorded
+version — does not touch it). This needs state write access, which
+is outside the tamper-proof boundary (§7.4: the tool detects
+tampering, it does not prevent a writer with filesystem access from
+writing a consistent forgery); it manufactures no all-clear — the
+gap still fires (exit 1) while it stands, and the phantom is a false
+positive, not a hidden weakening — and it is detectable by
+re-derivation (`rescore --old-registry` shows the weakening was
+never in any signed registry). No bounded in-design fix exists: the
+only unforgeable corroboration (this run's own decisions) cannot
+cover prefix-step alerts, as the honest HQC flow proves — a
+prefix-step alert's only witnesses are the history and the
+artifact, both writable by the forger.
+A store whose files were edited, re-signed by another key, or rolled back
 after install is refused loudly, never silently used — and version
 monotonicity holds at load too: `watch` refuses a registry (store
 or embedded fallback — a genuinely empty or absent store falls back
@@ -307,7 +339,12 @@ registry did not strictly advance past, the file holds the union of
 the two (a new alert replaces the prior entry with the same dedup
 key — its detail is current), sorted by dedup key — a repeating
 alert, such as the verification-gap alert, never evicts an
-already-raised alert from the artifact on a later run. A corrupt
+already-raised alert from the artifact on a later run. One exception
+to the strict-advance supersede: when the run raises a
+verification-gap alert, prior alerts recorded inside the gap's
+unchecked span stand in the artifact while the gap stands — the
+suffix re-derivation cannot re-decide them — and they clear with
+the gap when a re-scan fully verifies the transition. A corrupt
 `alerts.json` is never silently rewritten: the run warns loudly and
 re-derives the alert set from signed material, restoring the record
 rather than leaving the corrupt file as the record — and the

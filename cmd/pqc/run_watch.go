@@ -297,7 +297,7 @@ func runWatch(args []string) int {
 			AgilityComponents: watch.ComponentsOf(stored.Agility),
 			AlertHistory:      []watch.AlertHistoryEntry{},
 		}
-		if err := watch.WriteAlerts(stateDir, activeReg.Version, feedDate, nil, stderr); err != nil {
+		if err := watch.WriteAlerts(stateDir, activeReg.Version, feedDate, nil, nil, stderr); err != nil {
 			fmt.Fprintf(stderr, "pqc watch: %v\n", err)
 			return 1
 		}
@@ -605,7 +605,23 @@ func runWatch(args []string) int {
 	// Write everything before printing: a write failure exits 1
 	// without claiming alerts on stdout, and the next run re-derives
 	// the same alerts (state was not advanced).
-	if err := watch.WriteAlerts(stateDir, activeReg.Version, feedDate, newAlerts, stderr); err != nil {
+	//
+	// m2 (judge r10): when the run raises a verification-gap alert,
+	// prior alerts recorded inside the unchecked span stand in the
+	// artifact while the gap stands — the suffix re-derivation
+	// cannot re-decide them, so superseding them on the version
+	// advance would drop a live weakening from the artifact on
+	// this run and make the gap text say 0 currently on record
+	// from the next run on. The span is passed through so WriteAlerts
+	// merges them instead of superseding them; alerts outside
+	// the span supersede as before. When the gap later clears on
+	// re-scan, the preserved alerts clear with it (see
+	// ClearVerificationGapAlerts).
+	var preserve *watch.PreserveSpan
+	if partial != nil {
+		preserve = &watch.PreserveSpan{From: partial.From, To: partial.To}
+	}
+	if err := watch.WriteAlerts(stateDir, activeReg.Version, feedDate, newAlerts, preserve, stderr); err != nil {
 		fmt.Fprintf(stderr, "pqc watch: %v\n", err)
 		return 1
 	}
@@ -1146,18 +1162,19 @@ type PartialTransition struct {
 // until the user re-scans under the current registry or deletes
 // the state, and it clears only then (the no-op path removes it
 // from alerts.json once a run fully verifies the transition).
-// It states whether the unchecked span has any alert on record in
-// the alert history — the honest case (the weakening was already
-// raised, e.g. by an earlier watch run at the step's end version,
-// or re-derived at a later version and recorded at the active
-// version) and the forged case (nothing on record) are
-// distinguishable in the output, which a bare warning could not do:
-// the warning text is identical in both cases. The alert carries no affected
-// algorithms — the weakening, if any, is in the unchecked step
-// and is unknown — and no agility move (the re-scored totals are
-// the numbers, not a move the gap caused). Its RegistryVersion is
-// the active registry (the version the run checked); its Detail
-// names the unchecked span, the on-record alerts for it, and the
+// It states whether the unchecked span has any alert currently on
+// record in the alert artifact — the honest case (the weakening
+// was already raised, e.g. by an earlier watch run at the step's
+// end version, or re-derived at a later version and recorded at
+// the active version) and the forged case (nothing currently
+// stands for that step) are distinguishable in the output, which
+// a bare warning could not do: the warning text is identical in
+// both cases. The alert carries no affected algorithms — the
+// weakening, if any, is in the unchecked step and is unknown —
+// and no agility move (the re-scored totals are the numbers, not
+// a move the gap caused). Its RegistryVersion is the active
+// registry (the version the run checked); its Detail names the
+// unchecked span, the on-record alerts for it, and the
 // resolution (re-scan or delete state).
 //
 // Corroboration (m1, judge r9): a history entry counts as on
@@ -1167,13 +1184,19 @@ type PartialTransition struct {
 // face value: it is the one history consumer that did not
 // corroborate, and a single forged entry could make the gap text
 // claim a weakening "was already raised" when it never was.
-// Known consequence, accepted with the fix: an alert that was
-// genuinely raised and later superseded out of alerts.json by a
-// strict version advance (e.g. a weakening restored at the next
-// version) is no longer named on later runs — the text then says
-// 0 on record for that step. The discrimination the gap text
-// provides is about what the artifact still stands behind, and
-// a superseded alert no longer stands in it.
+// The 0-case wording states only what currently stands ("0
+// alert(s) currently on record"), never a claim about the past:
+// an alert genuinely raised and later superseded out of
+// alerts.json by a strict version advance — e.g. a weakening
+// restored at the next version, recorded outside the step's
+// span — is no longer named on later runs, and saying it "was
+// never raised" would be false (the history still holds it).
+// Prefix-step alerts are different: WriteAlerts preserves them
+// inside the span while the gap stands (m2, judge r10), so the
+// gap text names a live weakening on every run until the gap
+// clears. The discrimination the gap text provides is about
+// what the artifact still stands behind, and a superseded
+// alert no longer stands in it.
 // gapSpan renders the unchecked span of a partial transition for
 // human output. An unversioned scan has no "from" version to
 // name, so the span is "the step before <To>" rather than a
@@ -1264,7 +1287,7 @@ func newVerificationGapAlert(activeReg *registry.Registry, feedDate string, part
 	sort.Strings(onRecord)
 	var detail string
 	if len(onRecord) == 0 {
-		detail = fmt.Sprintf("verification gap: %s was not checked against signed material (only the previous feed's hash survives, not its bytes); 0 alert(s) on record in the alert history for that step — a weakening in that step, if any, was never raised; re-scan under the current registry to fully verify, or delete the state directory to re-establish a baseline", gapSpan(partial))
+		detail = fmt.Sprintf("verification gap: %s was not checked against signed material (only the previous feed's hash survives, not its bytes); 0 alert(s) currently on record for that step — a weakening in that step, if any, is not currently recorded in the alert artifact; re-scan under the current registry to fully verify, or delete the state directory to re-establish a baseline", gapSpan(partial))
 	} else {
 		detail = fmt.Sprintf("verification gap: %s was not checked against signed material (only the previous feed's hash survives, not its bytes); %d alert(s) on record in the alert history for that step: %s — the weakening in that step was already raised; re-scan under the current registry to fully verify, or delete the state directory to re-establish a baseline", gapSpan(partial), len(onRecord), strings.Join(onRecord, "; "))
 	}

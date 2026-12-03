@@ -15,7 +15,7 @@
 //	pqc diff --baseline file [--baseline-ref ref] [--allow-baseline-change] [--registry file] <root>
 //	pqc report --scan file [--out dir]
 //	pqc registry update <path-or-url> [--store dir] [--verify-key file] [--allow-feed-gap]
-//	pqc rescore --scan file [--registry file] [--store dir] [--old-registry file] [--out dir]
+//	pqc rescore --scan file [--registry file] [--store dir] [--verify-key file] [--old-registry file] [--out dir]
 //	pqc watch --scan file [--state dir] [--store dir] [--registry file] [--verify-key file]
 //	pqc version
 //
@@ -64,7 +64,7 @@ Usage:
   pqc diff --baseline file [--baseline-ref ref] [--allow-baseline-change] [--registry file] <root>
   pqc report --scan file [--out dir]
   pqc registry update <path-or-url> [--store dir] [--verify-key file] [--allow-feed-gap] [--scan file]
-  pqc rescore --scan file [--registry file] [--store dir] [--old-registry file] [--out dir]
+  pqc rescore --scan file [--registry file] [--store dir] [--verify-key file] [--old-registry file] [--out dir]
   pqc watch --scan file [--state dir] [--store dir] [--registry file] [--verify-key file]
   pqc version
   pqc help
