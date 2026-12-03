@@ -726,11 +726,17 @@ func loadStoredScan(scanFile string) (model.ScanResult, error) {
 }
 
 // storeHasFiles reports whether the store directory holds any feed
-// store file at all. Neither file means "no store installed" (fall
-// through to embedded); either file means the store is in use and
-// registry.LoadStore must verify it.
+// store file at all. No file means "no store installed" (fall through
+// to embedded); any file means the store is in use and
+// registry.LoadStore must verify it -- including a lone
+// registry.yaml.sig (m1, judge r8): a store reduced to only its .sig
+// is a damaged store, not "no store", and falling through to the
+// embedded registry would silently score under an older registry
+// than the one the user had installed. LoadStore refuses a store
+// with no registry.yaml, so routing it there is a loud refusal,
+// not a silent fallback.
 func storeHasFiles(storeDir string) bool {
-	for _, name := range []string{"registry.yaml", "feed-state.json"} {
+	for _, name := range []string{"registry.yaml", "registry.yaml.sig", "feed-state.json"} {
 		if _, err := os.Stat(filepath.Join(storeDir, name)); err == nil {
 			return true
 		}
@@ -1086,9 +1092,12 @@ func writeWatchStateAndRegistry(stateDir string, st *watch.WatchState, activeByt
 }
 
 // PartialTransition is the span of a recorded transition that
-// could not be verified from signed material. From is the stored
-// scan's registry version, To is the previous feed's version: the
-// transition From -> To was NOT checked — only the suffix To ->
+// could not be verified from signed material. From is the start of
+// the unverified span -- the earlier of the stored scan's registry
+// version and the state's recorded version (they coincide except in
+// the cross-check, where the scan was re-scored past the recorded
+// transition); To is the previous feed's version: the transition
+// From -> To was NOT checked — only the suffix To ->
 // active was re-derived from signed material. A non-nil partial
 // means the run must disclose the unchecked span loudly and must
 // not report a bare "no alerts" for it (B2, review r6): a clean
@@ -1117,10 +1126,11 @@ type PartialTransition struct {
 // from alerts.json once a run fully verifies the transition).
 // It states whether the unchecked span has any alert on record in
 // the alert history — the honest case (the weakening was already
-// raised, e.g. by an earlier watch run at the step's end version)
-// and the forged case (nothing on record) are distinguishable in
-// the output, which a bare warning could not do: the warning text
-// is identical in both cases. The alert carries no affected
+// raised, e.g. by an earlier watch run at the step's end version,
+// or re-derived at a later version and recorded at the active
+// version) and the forged case (nothing on record) are
+// distinguishable in the output, which a bare warning could not do:
+// the warning text is identical in both cases. The alert carries no affected
 // algorithms — the weakening, if any, is in the unchecked step
 // and is unknown — and no agility move (the re-scored totals are
 // the numbers, not a move the gap caused). Its RegistryVersion is
@@ -1160,15 +1170,33 @@ func gapTitle(partial *PartialTransition) string {
 }
 
 func newVerificationGapAlert(activeReg *registry.Registry, feedDate string, partial *PartialTransition, state *watch.WatchState, agilityTotal int) (watch.Alert, error) {
-	// Alerts on record in the history for the unchecked step:
-	// history entries are recorded at the version the run
-	// checked when it raised them, so an alert about the
-	// From -> To transition is recorded at To.
+	// Alerts on record in the history for the unchecked step.
+	// History entries are recorded at the version the run checked
+	// when it raised them -- and that is not always the step's end
+	// version: an alert raised by a check at To is recorded at To,
+	// but an alert re-derived by verifyRecordedTransition at a later
+	// version is recorded at the active version (runWatch appends
+	// history entries with RegistryVersion set to the active
+	// registry). Keying on exactly partial.To therefore misses every
+	// re-derived alert (P5, judge r8): in the direct-upgrade flow no
+	// check at To ever runs, so the gap alert could never name an
+	// on-record alert and the honest flow was byte-identical to the
+	// forged one. Match material alerts recorded anywhere in
+	// [partial.To, activeReg.Version] instead -- by alert type and
+	// affected algorithms, so a re-derived alert is found. Only
+	// registry weakenings count: the gap alert itself is not a
+	// weakening in the step (it must not name itself as on record),
+	// and neither is a feed-verification failure (a store failure,
+	// not a registry weakening).
 	var onRecord []string
 	seen := map[string]bool{}
-	if state != nil {
+	if state != nil && partial.To != "" {
 		for _, h := range state.AlertHistory {
-			if h.RegistryVersion != partial.To {
+			if h.AlertType == watch.AlertVerificationGap || h.AlertType == watch.AlertFeedVerificationFail {
+				continue
+			}
+			if registry.CompareVersions(h.RegistryVersion, partial.To) < 0 ||
+				registry.CompareVersions(h.RegistryVersion, activeReg.Version) > 0 {
 				continue
 			}
 			label := h.AlertType
@@ -1227,23 +1255,50 @@ func verifyRecordedTransition(stored model.ScanResult, activeReg *registry.Regis
 	if err != nil {
 		return nil, nil, err
 	}
+	// The transition start is the earlier of the stored scan's
+	// version and the state's recorded version. The state claims
+	// everything from its version onward was processed, and the scan
+	// is the earliest witness the run holds -- when the scan was
+	// re-scored past the recorded transition (cross-check only: the
+	// state is behind the scan), resolving the old side at the scan's
+	// version silently skips the state's span entirely: the
+	// re-derivation covers scan -> active and reports the transition
+	// fully verified, while a weakening in state -> scan is never
+	// checked and no gap is raised -- a forged recorded registry
+	// plus a scan ahead of the state exited 0 "no alerts" with a
+	// real HQC-256 weakening never raised (judge r8 m2 follow-on).
+	// The old side resolves at the start version instead, and the
+	// unchecked prefix -- when the start predates the previous feed
+	// -- is named in the partial, so the gap alert discloses it. In
+	// the common cases the start is unchanged: state > scan resolves
+	// at the scan's version, and state == scan at their shared
+	// version. The relaxation is one-directional: resolving at an
+	// older start can only decide more alerts (re-raised) or raise
+	// the gap alert -- it can never suppress what the scan-version
+	// resolution would have decided, because the re-derivation still
+	// runs from signed material and its decided alerts are merged
+	// in, never used to clear the recorded diff's verdict.
+	startVersion := stored.RegistryVersion
+	if registry.CompareVersions(state.RegistryVersion, stored.RegistryVersion) < 0 {
+		startVersion = state.RegistryVersion
+	}
 	var oldReg *registry.Registry
 	switch {
-	case embedded.Version == stored.RegistryVersion:
+	case embedded.Version == startVersion:
 		oldReg = embedded
 	case activeReg.Feed != nil && activeReg.Feed.PreviousVersion != "" && embedded.Version == activeReg.Feed.PreviousVersion:
 		oldReg = embedded
 		// Suffix check: only the most recent step (previous
-		// feed -> active) is re-derived. When the stored scan
-		// predates the previous feed, the prefix (scan ->
+		// feed -> active) is re-derived. When the transition
+		// start predates the previous feed, the prefix (start ->
 		// previous feed) is unverifiable from signed material;
 		// name it so the caller discloses it loudly instead of
 		// reporting a bare "no alerts" for the whole transition.
-		if registry.CompareVersions(stored.RegistryVersion, activeReg.Feed.PreviousVersion) < 0 {
-			partial = &PartialTransition{From: stored.RegistryVersion, To: activeReg.Feed.PreviousVersion}
+		if registry.CompareVersions(startVersion, activeReg.Feed.PreviousVersion) < 0 {
+			partial = &PartialTransition{From: startVersion, To: activeReg.Feed.PreviousVersion}
 		}
 	default:
-		return nil, nil, fmt.Errorf("the transition from the stored scan's registry %s to the active registry %s cannot be verified from signed material: neither the scan's registry nor the previous feed's registry is available (the embedded registry is %s) — the recorded state cannot be trusted to have processed this transition; delete the state directory %s to re-establish a baseline (or re-scan under the current registry)", stored.RegistryVersion, activeReg.Version, embedded.Version, stateDir)
+		return nil, nil, fmt.Errorf("the transition from registry %s to the active registry %s cannot be verified from signed material: neither the transition's registry nor the previous feed's registry is available (the embedded registry is %s) — the recorded state cannot be trusted to have processed this transition; delete the state directory %s to re-establish a baseline (or re-scan under the current registry)", startVersion, activeReg.Version, embedded.Version, stateDir)
 	}
 	oldRescored, _, err := rescoreResult(stored, oldReg, nil, lifetime, migration)
 	if err != nil {
