@@ -3,6 +3,111 @@
   "registry_version": "2.0.1",
   "findings": [
     {
+      "id": "code|Ed25519|cmd/pqc/run_registry_test.go|4",
+      "source": "code",
+      "algorithm": "Ed25519",
+      "role": "signature",
+      "file": "cmd/pqc/run_registry_test.go",
+      "line": 4,
+      "library": "crypto/ed25519",
+      "call_site": "ed25519.PublicKey",
+      "confidence": 0.9,
+      "evidence": "line 4: import crypto/ed25519 (import only); line 52: ed25519.PublicKey; line 52: ed25519.PrivateKey; line 54: ed25519.GenerateKey; line 61: ed25519.PrivateKey; line 67: ed25519.Sign; line 133: ed25519.Sign; line 203: ed25519.Sign",
+      "is_test": true,
+      "family": "classical",
+      "status": "quantum-vulnerable"
+    },
+    {
+      "id": "code|SHA-256|cmd/pqc/run_registry_test.go|6",
+      "source": "code",
+      "algorithm": "SHA-256",
+      "role": "hash",
+      "file": "cmd/pqc/run_registry_test.go",
+      "line": 6,
+      "library": "crypto/sha256",
+      "call_site": "sha256.Sum256",
+      "confidence": 0.9,
+      "evidence": "line 6: import crypto/sha256 (import only); line 75: sha256.Sum256",
+      "is_test": true,
+      "family": "hash",
+      "status": "sound"
+    },
+    {
+      "id": "code|Ed25519|cmd/pqc/run_rescore.go|31",
+      "source": "code",
+      "algorithm": "Ed25519",
+      "role": "signature",
+      "file": "cmd/pqc/run_rescore.go",
+      "line": 31,
+      "library": "crypto/ed25519",
+      "call_site": "ed25519.PublicKey",
+      "confidence": 0.9,
+      "evidence": "line 31: import crypto/ed25519 (import only); line 347: ed25519.PublicKey",
+      "is_test": false,
+      "family": "classical",
+      "status": "quantum-vulnerable"
+    },
+    {
+      "id": "code|SHA-256|cmd/pqc/run_rescore.go|32",
+      "source": "code",
+      "algorithm": "SHA-256",
+      "role": "hash",
+      "file": "cmd/pqc/run_rescore.go",
+      "line": 32,
+      "library": "crypto/sha256",
+      "call_site": "sha256.Sum256",
+      "confidence": 0.9,
+      "evidence": "line 32: import crypto/sha256 (import only); line 676: sha256.Sum256",
+      "is_test": false,
+      "family": "hash",
+      "status": "sound"
+    },
+    {
+      "id": "code|Ed25519|cmd/pqc/run_watch.go|41",
+      "source": "code",
+      "algorithm": "Ed25519",
+      "role": "signature",
+      "file": "cmd/pqc/run_watch.go",
+      "line": 41,
+      "library": "crypto/ed25519",
+      "call_site": "ed25519.PublicKey",
+      "confidence": 0.9,
+      "evidence": "line 41: import crypto/ed25519 (import only); line 134: ed25519.PublicKey",
+      "is_test": false,
+      "family": "classical",
+      "status": "quantum-vulnerable"
+    },
+    {
+      "id": "code|Ed25519|cmd/pqc/run_watch_test.go|4",
+      "source": "code",
+      "algorithm": "Ed25519",
+      "role": "signature",
+      "file": "cmd/pqc/run_watch_test.go",
+      "line": 4,
+      "library": "crypto/ed25519",
+      "call_site": "ed25519.PublicKey",
+      "confidence": 0.9,
+      "evidence": "line 4: import crypto/ed25519 (import only); line 177: ed25519.PublicKey; line 177: ed25519.PrivateKey; line 179: ed25519.GenerateKey; line 187: ed25519.Sign; line 242: ed25519.PublicKey; line 731: ed25519.Sign",
+      "is_test": true,
+      "family": "classical",
+      "status": "quantum-vulnerable"
+    },
+    {
+      "id": "code|SHA-256|cmd/pqc/run_watch_test.go|6",
+      "source": "code",
+      "algorithm": "SHA-256",
+      "role": "hash",
+      "file": "cmd/pqc/run_watch_test.go",
+      "line": 6,
+      "library": "crypto/sha256",
+      "call_site": "sha256.Sum256",
+      "confidence": 0.9,
+      "evidence": "line 6: import crypto/sha256 (import only); line 212: sha256.Sum256",
+      "is_test": true,
+      "family": "hash",
+      "status": "sound"
+    },
+    {
       "id": "code|CSPRNG|internal/cbom/cbom.go|18",
       "source": "code",
       "algorithm": "CSPRNG",
@@ -107,6 +212,81 @@
       "is_test": true,
       "family": "hybrid",
       "status": "approved"
+    },
+    {
+      "id": "code|Ed25519|internal/registry/feed.go|14",
+      "source": "code",
+      "algorithm": "Ed25519",
+      "role": "signature",
+      "file": "internal/registry/feed.go",
+      "line": 14,
+      "library": "crypto/ed25519",
+      "call_site": "ed25519.PublicKey",
+      "confidence": 0.9,
+      "evidence": "line 14: import crypto/ed25519 (import only); line 68: ed25519.PublicKey; line 157: ed25519.PublicKey; line 158: ed25519.PublicKeySize; line 159: ed25519.PublicKeySize; line 167: ed25519.SignatureSize; line 168: ed25519.SignatureSize; line 170: ed25519.Verify; line 270: ed25519.PublicKey; line 271: ed25519.PublicKeySize; line 272: ed25519.PublicKeySize; line 425: ed25519.PublicKey; +6 more lines",
+      "is_test": false,
+      "family": "classical",
+      "status": "quantum-vulnerable"
+    },
+    {
+      "id": "code|SHA-256|internal/registry/feed.go|15",
+      "source": "code",
+      "algorithm": "SHA-256",
+      "role": "hash",
+      "file": "internal/registry/feed.go",
+      "line": 15,
+      "library": "crypto/sha256",
+      "call_site": "sha256.Sum256",
+      "confidence": 0.9,
+      "evidence": "line 15: import crypto/sha256 (import only); line 69: sha256.Sum256; line 75: sha256.Sum256",
+      "is_test": false,
+      "family": "hash",
+      "status": "sound"
+    },
+    {
+      "id": "code|Ed25519|internal/registry/feed_test.go|4",
+      "source": "code",
+      "algorithm": "Ed25519",
+      "role": "signature",
+      "file": "internal/registry/feed_test.go",
+      "line": 4,
+      "library": "crypto/ed25519",
+      "call_site": "ed25519.PublicKey",
+      "confidence": 0.9,
+      "evidence": "line 4: import crypto/ed25519 (import only); line 21: ed25519.PublicKey; line 21: ed25519.PrivateKey; line 23: ed25519.GenerateKey; line 81: ed25519.PrivateKey; line 83: ed25519.Sign; line 101: ed25519.PublicKey; line 101: ed25519.PrivateKey; line 251: ed25519.PublicKey; line 265: ed25519.PublicKeySize; line 266: ed25519.PublicKeySize",
+      "is_test": true,
+      "family": "classical",
+      "status": "quantum-vulnerable"
+    },
+    {
+      "id": "code|SHA-256|internal/registry/feed_test.go|6",
+      "source": "code",
+      "algorithm": "SHA-256",
+      "role": "hash",
+      "file": "internal/registry/feed_test.go",
+      "line": 6,
+      "library": "crypto/sha256",
+      "call_site": "sha256.Sum256",
+      "confidence": 0.9,
+      "evidence": "line 6: import crypto/sha256 (import only); line 113: sha256.Sum256",
+      "is_test": true,
+      "family": "hash",
+      "status": "sound"
+    },
+    {
+      "id": "code|Ed25519|internal/registry/trusted_key.go|4",
+      "source": "code",
+      "algorithm": "Ed25519",
+      "role": "signature",
+      "file": "internal/registry/trusted_key.go",
+      "line": 4,
+      "library": "crypto/ed25519",
+      "call_site": "ed25519.PublicKey",
+      "confidence": 0.9,
+      "evidence": "line 4: import crypto/ed25519 (import only); line 38: ed25519.PublicKey; line 43: ed25519.PublicKeySize; line 44: ed25519.PublicKeySize; line 46: ed25519.PublicKey",
+      "is_test": false,
+      "family": "classical",
+      "status": "quantum-vulnerable"
     },
     {
       "id": "code|ECDSA-P256|internal/scanner/cert.go|6",
@@ -349,10 +529,111 @@
       "is_test": true,
       "family": "hash",
       "status": "weak"
+    },
+    {
+      "id": "code|SHA-256|internal/watch/state.go|4",
+      "source": "code",
+      "algorithm": "SHA-256",
+      "role": "hash",
+      "file": "internal/watch/state.go",
+      "line": 4,
+      "library": "crypto/sha256",
+      "call_site": "sha256.Sum256",
+      "confidence": 0.9,
+      "evidence": "line 4: import crypto/sha256 (import only); line 102: sha256.Sum256",
+      "is_test": false,
+      "family": "hash",
+      "status": "sound"
+    },
+    {
+      "id": "code|Ed25519|scripts/sign-feed.go|25",
+      "source": "code",
+      "algorithm": "Ed25519",
+      "role": "signature",
+      "file": "scripts/sign-feed.go",
+      "line": 25,
+      "library": "crypto/ed25519",
+      "call_site": "ed25519.PrivateKeySize",
+      "confidence": 0.9,
+      "evidence": "line 25: import crypto/ed25519 (import only); line 58: ed25519.PrivateKeySize; line 59: ed25519.PrivateKeySize; line 61: ed25519.PrivateKey; line 62: ed25519.PublicKey; line 68: ed25519.Sign",
+      "is_test": false,
+      "family": "classical",
+      "status": "quantum-vulnerable"
+    },
+    {
+      "id": "code|SHA-256|scripts/sign-feed.go|26",
+      "source": "code",
+      "algorithm": "SHA-256",
+      "role": "hash",
+      "file": "scripts/sign-feed.go",
+      "line": 26,
+      "library": "crypto/sha256",
+      "call_site": "sha256.Sum256",
+      "confidence": 0.9,
+      "evidence": "line 26: import crypto/sha256 (import only); line 72: sha256.Sum256",
+      "is_test": false,
+      "family": "hash",
+      "status": "sound"
     }
   ],
   "probes": [],
   "mosca": [
+    {
+      "finding_id": "code|Ed25519|cmd/pqc/run_registry_test.go|4",
+      "risk": "high",
+      "data_lifetime_years": 10,
+      "migration_years": 3,
+      "deadline": "2035",
+      "reason": "data lifetime 10y + migration 3y: data must stay safe until 2039, past the 2035 disallowance deadline (IR 8547)"
+    },
+    {
+      "finding_id": "code|SHA-256|cmd/pqc/run_registry_test.go|6",
+      "risk": "low",
+      "data_lifetime_years": 10,
+      "migration_years": 3,
+      "deadline": "2030",
+      "reason": "SHA-256 has registry status \"sound\" — no quantum-vulnerable exposure"
+    },
+    {
+      "finding_id": "code|Ed25519|cmd/pqc/run_rescore.go|31",
+      "risk": "high",
+      "data_lifetime_years": 10,
+      "migration_years": 3,
+      "deadline": "2035",
+      "reason": "data lifetime 10y + migration 3y: data must stay safe until 2039, past the 2035 disallowance deadline (IR 8547)"
+    },
+    {
+      "finding_id": "code|SHA-256|cmd/pqc/run_rescore.go|32",
+      "risk": "low",
+      "data_lifetime_years": 10,
+      "migration_years": 3,
+      "deadline": "2030",
+      "reason": "SHA-256 has registry status \"sound\" — no quantum-vulnerable exposure"
+    },
+    {
+      "finding_id": "code|Ed25519|cmd/pqc/run_watch.go|41",
+      "risk": "high",
+      "data_lifetime_years": 10,
+      "migration_years": 3,
+      "deadline": "2035",
+      "reason": "data lifetime 10y + migration 3y: data must stay safe until 2039, past the 2035 disallowance deadline (IR 8547)"
+    },
+    {
+      "finding_id": "code|Ed25519|cmd/pqc/run_watch_test.go|4",
+      "risk": "high",
+      "data_lifetime_years": 10,
+      "migration_years": 3,
+      "deadline": "2035",
+      "reason": "data lifetime 10y + migration 3y: data must stay safe until 2039, past the 2035 disallowance deadline (IR 8547)"
+    },
+    {
+      "finding_id": "code|SHA-256|cmd/pqc/run_watch_test.go|6",
+      "risk": "low",
+      "data_lifetime_years": 10,
+      "migration_years": 3,
+      "deadline": "2030",
+      "reason": "SHA-256 has registry status \"sound\" — no quantum-vulnerable exposure"
+    },
     {
       "finding_id": "code|CSPRNG|internal/cbom/cbom.go|18",
       "risk": "low",
@@ -408,6 +689,46 @@
       "migration_years": 3,
       "deadline": "2030",
       "reason": "X25519MLKEM768 has registry status \"approved\" — no quantum-vulnerable exposure"
+    },
+    {
+      "finding_id": "code|Ed25519|internal/registry/feed.go|14",
+      "risk": "high",
+      "data_lifetime_years": 10,
+      "migration_years": 3,
+      "deadline": "2035",
+      "reason": "data lifetime 10y + migration 3y: data must stay safe until 2039, past the 2035 disallowance deadline (IR 8547)"
+    },
+    {
+      "finding_id": "code|SHA-256|internal/registry/feed.go|15",
+      "risk": "low",
+      "data_lifetime_years": 10,
+      "migration_years": 3,
+      "deadline": "2030",
+      "reason": "SHA-256 has registry status \"sound\" — no quantum-vulnerable exposure"
+    },
+    {
+      "finding_id": "code|Ed25519|internal/registry/feed_test.go|4",
+      "risk": "high",
+      "data_lifetime_years": 10,
+      "migration_years": 3,
+      "deadline": "2035",
+      "reason": "data lifetime 10y + migration 3y: data must stay safe until 2039, past the 2035 disallowance deadline (IR 8547)"
+    },
+    {
+      "finding_id": "code|SHA-256|internal/registry/feed_test.go|6",
+      "risk": "low",
+      "data_lifetime_years": 10,
+      "migration_years": 3,
+      "deadline": "2030",
+      "reason": "SHA-256 has registry status \"sound\" — no quantum-vulnerable exposure"
+    },
+    {
+      "finding_id": "code|Ed25519|internal/registry/trusted_key.go|4",
+      "risk": "high",
+      "data_lifetime_years": 10,
+      "migration_years": 3,
+      "deadline": "2035",
+      "reason": "data lifetime 10y + migration 3y: data must stay safe until 2039, past the 2035 disallowance deadline (IR 8547)"
     },
     {
       "finding_id": "code|ECDSA-P256|internal/scanner/cert.go|6",
@@ -536,6 +857,30 @@
       "migration_years": 3,
       "deadline": "2030",
       "reason": "SHA-1 is classically weak — migrate now; the quantum timeline is not the binding constraint"
+    },
+    {
+      "finding_id": "code|SHA-256|internal/watch/state.go|4",
+      "risk": "low",
+      "data_lifetime_years": 10,
+      "migration_years": 3,
+      "deadline": "2030",
+      "reason": "SHA-256 has registry status \"sound\" — no quantum-vulnerable exposure"
+    },
+    {
+      "finding_id": "code|Ed25519|scripts/sign-feed.go|25",
+      "risk": "high",
+      "data_lifetime_years": 10,
+      "migration_years": 3,
+      "deadline": "2035",
+      "reason": "data lifetime 10y + migration 3y: data must stay safe until 2039, past the 2035 disallowance deadline (IR 8547)"
+    },
+    {
+      "finding_id": "code|SHA-256|scripts/sign-feed.go|26",
+      "risk": "low",
+      "data_lifetime_years": 10,
+      "migration_years": 3,
+      "deadline": "2030",
+      "reason": "SHA-256 has registry status \"sound\" — no quantum-vulnerable exposure"
     }
   ],
   "agility": {
@@ -545,7 +890,7 @@
     "fallback_presence": 20,
     "swap_path": 20,
     "vendor_hsm_lock": 10,
-    "reason": "family_concentration 0/25: KEX 100% on one family (hybrid); hybrid_coverage 0/25: no probe data — hybrid coverage unknown; fallback_presence 20/20: a hybrid algorithm is present alongside a classical fallback in the same role; swap_path 20/20: swap cost across 23 finding(s): 1 code, 22 config; vendor_hsm_lock 10/10: no vendor/HSM-locked findings; total capped at 40: quantum-vulnerable findings are present"
+    "reason": "family_concentration 0/25: KEX 100% on one family (hybrid); hybrid_coverage 0/25: no probe data — hybrid coverage unknown; fallback_presence 20/20: a hybrid algorithm is present alongside a classical fallback in the same role; swap_path 20/20: swap cost across 38 finding(s): 1 code, 37 config; vendor_hsm_lock 10/10: no vendor/HSM-locked findings; total capped at 40: quantum-vulnerable findings are present"
   },
   "plan": {
     "waves": [
@@ -614,10 +959,73 @@
         "title": "Signatures composite/dual second",
         "entries": [
           {
+            "finding_id": "code|Ed25519|cmd/pqc/run_registry_test.go|4",
+            "action": "migrate signatures to ML-DSA-65",
+            "config_change": "issue/accept ML-DSA-65 signatures; verify relying parties accept them before cutover",
+            "probe_command": "pqc scan cmd/pqc/run_registry_test.go",
+            "rollback": "retain classical signatures until the new signatures verify in production; re-issue classically if verification fails",
+            "time_to_swap": "minutes",
+            "note": "mosca risk high"
+          },
+          {
+            "finding_id": "code|Ed25519|cmd/pqc/run_rescore.go|31",
+            "action": "migrate signatures to ML-DSA-65",
+            "config_change": "issue/accept ML-DSA-65 signatures; verify relying parties accept them before cutover",
+            "probe_command": "pqc scan cmd/pqc/run_rescore.go",
+            "rollback": "retain classical signatures until the new signatures verify in production; re-issue classically if verification fails",
+            "time_to_swap": "minutes",
+            "note": "mosca risk high"
+          },
+          {
+            "finding_id": "code|Ed25519|cmd/pqc/run_watch.go|41",
+            "action": "migrate signatures to ML-DSA-65",
+            "config_change": "issue/accept ML-DSA-65 signatures; verify relying parties accept them before cutover",
+            "probe_command": "pqc scan cmd/pqc/run_watch.go",
+            "rollback": "retain classical signatures until the new signatures verify in production; re-issue classically if verification fails",
+            "time_to_swap": "minutes",
+            "note": "mosca risk high"
+          },
+          {
+            "finding_id": "code|Ed25519|cmd/pqc/run_watch_test.go|4",
+            "action": "migrate signatures to ML-DSA-65",
+            "config_change": "issue/accept ML-DSA-65 signatures; verify relying parties accept them before cutover",
+            "probe_command": "pqc scan cmd/pqc/run_watch_test.go",
+            "rollback": "retain classical signatures until the new signatures verify in production; re-issue classically if verification fails",
+            "time_to_swap": "minutes",
+            "note": "mosca risk high"
+          },
+          {
             "finding_id": "code|ECDSA-P256|internal/probe/probe_test.go|5",
             "action": "migrate signatures to ML-DSA-65",
             "config_change": "issue/accept ML-DSA-65 signatures; verify relying parties accept them before cutover",
             "probe_command": "pqc scan internal/probe/probe_test.go",
+            "rollback": "retain classical signatures until the new signatures verify in production; re-issue classically if verification fails",
+            "time_to_swap": "minutes",
+            "note": "mosca risk high"
+          },
+          {
+            "finding_id": "code|Ed25519|internal/registry/feed.go|14",
+            "action": "migrate signatures to ML-DSA-65",
+            "config_change": "issue/accept ML-DSA-65 signatures; verify relying parties accept them before cutover",
+            "probe_command": "pqc scan internal/registry/feed.go",
+            "rollback": "retain classical signatures until the new signatures verify in production; re-issue classically if verification fails",
+            "time_to_swap": "minutes",
+            "note": "mosca risk high"
+          },
+          {
+            "finding_id": "code|Ed25519|internal/registry/feed_test.go|4",
+            "action": "migrate signatures to ML-DSA-65",
+            "config_change": "issue/accept ML-DSA-65 signatures; verify relying parties accept them before cutover",
+            "probe_command": "pqc scan internal/registry/feed_test.go",
+            "rollback": "retain classical signatures until the new signatures verify in production; re-issue classically if verification fails",
+            "time_to_swap": "minutes",
+            "note": "mosca risk high"
+          },
+          {
+            "finding_id": "code|Ed25519|internal/registry/trusted_key.go|4",
+            "action": "migrate signatures to ML-DSA-65",
+            "config_change": "issue/accept ML-DSA-65 signatures; verify relying parties accept them before cutover",
+            "probe_command": "pqc scan internal/registry/trusted_key.go",
             "rollback": "retain classical signatures until the new signatures verify in production; re-issue classically if verification fails",
             "time_to_swap": "minutes",
             "note": "mosca risk high"
@@ -702,6 +1110,15 @@
             "rollback": "retain classical signatures until the new signatures verify in production; re-issue classically if verification fails",
             "time_to_swap": "minutes",
             "note": "no role-matched replacement in registry — verify before use; mosca risk high"
+          },
+          {
+            "finding_id": "code|Ed25519|scripts/sign-feed.go|25",
+            "action": "migrate signatures to ML-DSA-65",
+            "config_change": "issue/accept ML-DSA-65 signatures; verify relying parties accept them before cutover",
+            "probe_command": "pqc scan scripts/sign-feed.go",
+            "rollback": "retain classical signatures until the new signatures verify in production; re-issue classically if verification fails",
+            "time_to_swap": "minutes",
+            "note": "mosca risk high"
           }
         ]
       },
@@ -710,6 +1127,15 @@
         "title": "Diversification third",
         "entries": [
           {
+            "finding_id": "code|Ed25519|cmd/pqc/run_registry_test.go|4",
+            "action": "add SLH-DSA as a watched second-family backup for signature (diversification)",
+            "config_change": "record SLH-DSA as a backup in the crypto inventory; enable in lab/canary only — not the default",
+            "probe_command": "pqc scan cmd/pqc/run_registry_test.go",
+            "rollback": "remove SLH-DSA from the backup list; no production change to roll back",
+            "time_to_swap": "minutes",
+            "note": "agility 40/100; single-family concentrated: true; backup family hash-based differs from the primary path"
+          },
+          {
             "finding_id": "code|X25519|internal/probe/probe.go|222",
             "action": "add HQC-256 as a watched second-family backup for key-establishment (diversification)",
             "config_change": "record HQC-256 as a backup in the crypto inventory; enable in lab/canary only — not the default",
@@ -717,15 +1143,6 @@
             "rollback": "remove HQC-256 from the backup list; no production change to roll back",
             "time_to_swap": "minutes",
             "note": "agility 40/100; single-family concentrated: true; backup family code-based differs from the primary path"
-          },
-          {
-            "finding_id": "code|ECDSA-P256|internal/probe/probe_test.go|5",
-            "action": "add SLH-DSA as a watched second-family backup for signature (diversification)",
-            "config_change": "record SLH-DSA as a backup in the crypto inventory; enable in lab/canary only — not the default",
-            "probe_command": "pqc scan internal/probe/probe_test.go",
-            "rollback": "remove SLH-DSA from the backup list; no production change to roll back",
-            "time_to_swap": "minutes",
-            "note": "agility 40/100; single-family concentrated: true; backup family hash-based differs from the primary path"
           }
         ]
       },
@@ -733,6 +1150,15 @@
         "number": 4,
         "title": "Code/firmware signing last",
         "entries": [
+          {
+            "finding_id": "code|Ed25519|cmd/pqc/run_registry_test.go|4",
+            "action": "audit code/firmware signing uses of Ed25519; schedule re-signing once the registry carries a stateful hash-based signing entry",
+            "config_change": "add a code-signing inventory step to CI; retain existing signatures until re-signing is scheduled",
+            "probe_command": "pqc scan cmd/pqc/run_registry_test.go",
+            "rollback": "retain previous signatures; re-signing is additive until cutover",
+            "time_to_swap": "weeks+",
+            "note": "v1 does not issue signatures or re-sign firmware — audit only"
+          },
           {
             "finding_id": "code|ECDSA-P256|internal/probe/probe_test.go|5",
             "action": "audit code/firmware signing uses of ECDSA-P256; schedule re-signing once the registry carries a stateful hash-based signing entry",
@@ -754,15 +1180,6 @@
           {
             "finding_id": "code|ECDSA-P521|internal/scanner/cert.go|299",
             "action": "audit code/firmware signing uses of ECDSA-P521; schedule re-signing once the registry carries a stateful hash-based signing entry",
-            "config_change": "add a code-signing inventory step to CI; retain existing signatures until re-signing is scheduled",
-            "probe_command": "pqc scan internal/scanner/cert.go",
-            "rollback": "retain previous signatures; re-signing is additive until cutover",
-            "time_to_swap": "weeks+",
-            "note": "v1 does not issue signatures or re-sign firmware — audit only"
-          },
-          {
-            "finding_id": "code|Ed25519|internal/scanner/cert.go|7",
-            "action": "audit code/firmware signing uses of Ed25519; schedule re-signing once the registry carries a stateful hash-based signing entry",
             "config_change": "add a code-signing inventory step to CI; retain existing signatures until re-signing is scheduled",
             "probe_command": "pqc scan internal/scanner/cert.go",
             "rollback": "retain previous signatures; re-signing is additive until cutover",
@@ -793,7 +1210,7 @@
   "skipped_dirs": [
     {
       "dir": ".git",
-      "files": 126
+      "files": 260
     }
   ]
 }

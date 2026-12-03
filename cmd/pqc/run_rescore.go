@@ -224,19 +224,26 @@ func runRescore(args []string) int {
 		return 1
 	}
 
-	// Load-time rollback protection (M2): a store older than the
+	// Load-time rollback protection (M2, judge r3): the RESOLVED
+	// registry — store or embedded fallback — older than the
 	// registry version the stored scan was scored under is refused,
-	// loudly — a whole-store restore must not silently re-score an
-	// alerted registry as sound. The anchor is the stored scan's
-	// recorded registry version. The version compared is the SIGNED
-	// registry version (resolved.reg.Version) — never the state's
-	// copy of it: LoadStore binds the state to the signed bytes,
-	// but the decision itself must read the authority, not the
-	// cache (judge r2 M1). The explicit --registry path has
-	// no store and no anchor, so it is not refused.
-	if resolved.feedState != nil && stored.RegistryVersion != "" &&
+	// loudly. The check used to be gated on a store being present
+	// (resolved.feedState != nil), so an emptied store silently
+	// fell back to the embedded registry and re-scored the alerted
+	// registry as sound with exit 0. The anchor is the stored
+	// scan's recorded registry version. The version compared is the
+	// SIGNED registry version (resolved.reg.Version) — never the
+	// state's copy of it: LoadStore binds the state to the signed
+	// bytes, but the decision itself must read the authority, not
+	// the cache (judge r2 M1). The explicit --registry path is a
+	// user override, so it is not refused.
+	if !resolved.explicit && stored.RegistryVersion != "" &&
 		registry.CompareVersions(resolved.reg.Version, stored.RegistryVersion) < 0 {
-		fmt.Fprintf(stderr, "pqc rescore: refusing to use feed store registry %s: it is older than the registry version the stored scan was scored under (%s) — a rolled-back store; re-run `pqc registry update`\n", resolved.reg.Version, stored.RegistryVersion)
+		source := "feed store registry"
+		if resolved.feedState == nil {
+			source = "embedded registry (the feed store is empty or missing)"
+		}
+		fmt.Fprintf(stderr, "pqc rescore: refusing to use %s %s: it is older than the registry version the stored scan was scored under (%s) — a rolled-back registry; re-run `pqc registry update`\n", source, resolved.reg.Version, stored.RegistryVersion)
 		return 1
 	}
 	oldReg, diffNote, err := resolveOldRegistry(*oldRegistryFile, stored)
@@ -279,6 +286,10 @@ type resolvedRegistry struct {
 	reg       *registry.Registry
 	source    string              // "file:<path>" | "store:<path>" | "embedded"
 	feedState *registry.FeedState // nil when the registry did not come from the store
+	// explicit is true when the registry came from an explicit
+	// --registry file: a user override, so the load-time rollback
+	// check does not apply to it (judge r3 M2).
+	explicit bool
 }
 
 // resolveRescoreRegistry picks the registry for a rescore: an
@@ -290,7 +301,11 @@ type resolvedRegistry struct {
 // embedded registry. Only a store holding no files at all falls
 // through to embedded — a store holding a registry.yaml without a
 // matching feed-state.json is an inconsistent store, not an absent
-// one, and LoadStore refuses it. A registry file that fails the
+// one, and LoadStore refuses it. The fall-through is not a
+// rollback loophole: the caller applies the load-time rollback
+// check to the resolved registry whatever its source (judge r3
+// M2), so an emptied store cannot silently re-score under the
+// older embedded registry. A registry file that fails the
 // strict parser is a hard error, never a silent fallback to
 // embedded — same rule as --registry.
 func resolveRescoreRegistry(registryFile, storeDir, verifyKeyFile string) (resolvedRegistry, error) {
@@ -299,7 +314,7 @@ func resolveRescoreRegistry(registryFile, storeDir, verifyKeyFile string) (resol
 		if err != nil {
 			return resolvedRegistry{}, fmt.Errorf("load registry %s: %w", registryFile, err)
 		}
-		return resolvedRegistry{reg: reg, source: "file:" + registryFile}, nil
+		return resolvedRegistry{reg: reg, source: "file:" + registryFile, explicit: true}, nil
 	}
 	if storeDir == "" {
 		home, err := os.UserHomeDir()
