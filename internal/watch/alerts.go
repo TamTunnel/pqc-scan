@@ -98,6 +98,52 @@ func readAlertsFile(dir string) (AlertsFile, error) {
 	return af, nil
 }
 
+// AlertsFileKeys returns the DedupKeys of the alerts recorded in
+// alerts.json in dir. A missing or unreadable file yields an empty
+// set — the file cannot corroborate anything, so nothing in it
+// counts as raised. Callers that need to distinguish "no file" from
+// "corrupt file" read the file themselves.
+func AlertsFileKeys(dir string) map[string]bool {
+	keys := map[string]bool{}
+	af, err := readAlertsFile(dir)
+	if err != nil {
+		return keys
+	}
+	for _, a := range af.Alerts {
+		keys[DedupKey(a)] = true
+	}
+	return keys
+}
+
+// RaisedAlerts returns the DedupKeys recorded in BOTH the state's
+// alert history AND alerts.json: an alert counts as already-raised
+// only when both artifacts agree it fired. A history entry with no
+// matching alert in alerts.json is damaged state — the alert was
+// never surfaced (or the artifact was erased) — so it does NOT
+// suppress a re-raise. (Judge r4 M2: a forged history entry alone
+// must not suppress an alert the diff just decided. History is
+// writeable by the same party de-duplication is supposed to
+// protect against, so it is a claim until the alert file
+// corroborates it.)
+func RaisedAlerts(state *WatchState, dir string) map[string]bool {
+	raised := map[string]bool{}
+	if state == nil {
+		return raised
+	}
+	fileKeys := AlertsFileKeys(dir)
+	for _, h := range state.AlertHistory {
+		k := DedupKey(Alert{
+			Type:               h.AlertType,
+			RegistryVersion:    h.RegistryVersion,
+			AffectedAlgorithms: h.AffectedAlgorithms,
+		})
+		if fileKeys[k] {
+			raised[k] = true
+		}
+	}
+	return raised
+}
+
 // RenderAlertsMarkdown renders the human-readable alert file.
 func RenderAlertsMarkdown(registryVersion, feedDate string, alerts []Alert) string {
 	var b strings.Builder

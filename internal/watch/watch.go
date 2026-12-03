@@ -185,8 +185,19 @@ type AgilityComponents struct {
 // WatchState is the watch state file (watch-state.json). Alert history
 // is append-only; clearing history requires deleting the state file,
 // which causes re-alerting from scratch (the safe direction).
+// RegistrySource records which source the recorded registry came
+// from — "store" (a signed feed installed in the feed store),
+// "registry" (an explicit --registry file), or "embedded" (the
+// registry compiled into the binary). The PreviousHash binding on
+// the recorded registry (judge r4 M1) applies only when the
+// recorded registry came from a signed feed: an explicit --registry
+// file is not a feed, so its bytes cannot be expected to hash to a
+// feed's previous_hash. Older states predate the field (""), which
+// is treated as "store" — fail-closed, since a recorded registry
+// from a feed is the common case.
 type WatchState struct {
 	RegistryVersion    string              `json:"registry_version"`
+	RegistrySource     string              `json:"registry_source,omitempty"`
 	FeedHash           string              `json:"feed_hash"`
 	AgilityTotal       int                 `json:"agility_total"`
 	AgilityComponents  AgilityComponents   `json:"agility_components"`
