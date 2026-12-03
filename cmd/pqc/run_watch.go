@@ -522,7 +522,29 @@ func runWatch(args []string) int {
 	// gap stands.
 	if partial != nil {
 		fmt.Fprintf(stderr, "pqc watch: WARNING: the recorded transition from %s to registry %s was only partially verified from signed material: %s was not checked against signed material (only the previous feed's hash survives, not its bytes), so this run cannot confirm no weakening occurred in that step; re-scan under the current registry to fully verify, or delete the state directory %s to re-establish a baseline\n", gapFrom(partial), activeReg.Version, gapSpan(partial), stateDir)
-		gapAlert, gerr := newVerificationGapAlert(activeReg, feedDate, partial, state, newRescored.Agility.Total)
+		// Corroboration (m1, judge r9): the gap alert's "on
+		// record" statement must name only alerts the run can
+		// prove were actually raised — recorded in alerts.json
+		// (fileKeys, read before this run wrote anything) or
+		// decided by this run itself (in newAlerts, not yet
+		// written to the file). A history entry alone is a
+		// claim: a forged entry in watch-state.json must not
+		// make the gap text claim a weakening "was already
+		// raised" when no such alert exists anywhere. The
+		// honest cases survive: run 2+ finds the alert in the
+		// file (the P4 merge preserves it); the truncated-file
+		// run finds it in newAlerts (re-raised by
+		// verifyRecordedTransition or the main diff in the same
+		// run); the forged run finds it in neither and
+		// truthfully says 0.
+		corroborated := map[string]bool{}
+		for k := range fileKeys {
+			corroborated[k] = true
+		}
+		for _, a := range newAlerts {
+			corroborated[watch.DedupKey(a)] = true
+		}
+		gapAlert, gerr := newVerificationGapAlert(activeReg, feedDate, partial, state, newRescored.Agility.Total, corroborated)
 		if gerr != nil {
 			fmt.Fprintf(stderr, "pqc watch: %v\n", gerr)
 			return 1
@@ -1137,6 +1159,21 @@ type PartialTransition struct {
 // the active registry (the version the run checked); its Detail
 // names the unchecked span, the on-record alerts for it, and the
 // resolution (re-scan or delete state).
+//
+// Corroboration (m1, judge r9): a history entry counts as on
+// record only if its dedup key is in corroborated — the named
+// alert is present in alerts.json or was decided by this run
+// (in newAlerts). The lookup must not trust a history entry at
+// face value: it is the one history consumer that did not
+// corroborate, and a single forged entry could make the gap text
+// claim a weakening "was already raised" when it never was.
+// Known consequence, accepted with the fix: an alert that was
+// genuinely raised and later superseded out of alerts.json by a
+// strict version advance (e.g. a weakening restored at the next
+// version) is no longer named on later runs — the text then says
+// 0 on record for that step. The discrimination the gap text
+// provides is about what the artifact still stands behind, and
+// a superseded alert no longer stands in it.
 // gapSpan renders the unchecked span of a partial transition for
 // human output. An unversioned scan has no "from" version to
 // name, so the span is "the step before <To>" rather than a
@@ -1169,7 +1206,7 @@ func gapTitle(partial *PartialTransition) string {
 	return "transition " + partial.From + " -> " + partial.To
 }
 
-func newVerificationGapAlert(activeReg *registry.Registry, feedDate string, partial *PartialTransition, state *watch.WatchState, agilityTotal int) (watch.Alert, error) {
+func newVerificationGapAlert(activeReg *registry.Registry, feedDate string, partial *PartialTransition, state *watch.WatchState, agilityTotal int, corroborated map[string]bool) (watch.Alert, error) {
 	// Alerts on record in the history for the unchecked step.
 	// History entries are recorded at the version the run checked
 	// when it raised them -- and that is not always the step's end
@@ -1197,6 +1234,21 @@ func newVerificationGapAlert(activeReg *registry.Registry, feedDate string, part
 			}
 			if registry.CompareVersions(h.RegistryVersion, partial.To) < 0 ||
 				registry.CompareVersions(h.RegistryVersion, activeReg.Version) > 0 {
+				continue
+			}
+			// Corroboration (m1, judge r9): a history entry
+			// alone is a claim, not proof the alert was raised.
+			// Count it only if the named alert is also present
+			// in alerts.json or was decided by this run — the
+			// caller passes those dedup keys in corroborated.
+			// A forged entry in watch-state.json is in neither
+			// and is skipped, so the gap text cannot claim a
+			// weakening "was already raised" when it never was.
+			if !corroborated[watch.DedupKey(watch.Alert{
+				Type:               h.AlertType,
+				RegistryVersion:    h.RegistryVersion,
+				AffectedAlgorithms: h.AffectedAlgorithms,
+			})] {
 				continue
 			}
 			label := h.AlertType
