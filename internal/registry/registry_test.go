@@ -82,6 +82,8 @@ algorithms:
     family: classical
     status: quantum-vulnerable
     confidence: high
+    confidence_source: "test fixture"
+    confidence_date: "2026-12-03"
     role: [key-establishment]
     deprecated_after: "2030-12-31"
     disallowed_after: "2035-12-31"
@@ -91,6 +93,8 @@ algorithms:
     family: hybrid
     status: approved
     confidence: high
+    confidence_source: "test fixture"
+    confidence_date: "2026-12-03"
     role: [key-establishment]
 `))
 	if err != nil {

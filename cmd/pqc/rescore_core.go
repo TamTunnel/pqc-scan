@@ -43,20 +43,20 @@ func rescoreResult(stored model.ScanResult, reg *registry.Registry, oldReg *mode
 	// the registry moves.
 	findings := make([]model.Finding, len(stored.Findings))
 	copy(findings, stored.Findings)
-	enrichFindings(findings, reg)
-	// Probes are reused as-is (no re-probe), but copied before
-	// re-stamping: the stored result must not mutate under the
-	// caller, and old/new re-scores in one watch run must not
-	// share a backing array. The CA-distrust date is re-stamped
-	// from the new registry (v1.2) so a rescored result cites the
-	// registry it was scored under; the chain evidence itself is
-	// never altered.
-	probes := append([]model.ProbeResult(nil), stored.Probes...)
+	for i := range findings {
+		if e, ok := reg.Lookup(findings[i].Algorithm); ok {
+			findings[i].Family = e.Family
+			findings[i].Status = e.Status
+		} else if fam, status, ok := defaultFamilyStatus(findings[i].Algorithm); ok {
+			findings[i].Family = fam
+			findings[i].Status = status
+		}
+	}
+	probes := stored.Probes
 	if probes == nil {
 		probes = []model.ProbeResult{}
 	}
-	stampCADistrust(probes, reg, model.LegacyAnchorEvidence(stored.Probes, stored.RegistryVersion))
-	mosca := score.MoscaAt(findings, reg.Model(), lifetime, migration, scoredAtFor(stored, reg))
+	mosca := score.Mosca(findings, reg.Model(), lifetime, migration)
 	agility := score.Agility(findings, probes, reg.Model())
 	pl := plan.Build(findings, mosca, agility, reg.Model())
 

@@ -14,8 +14,8 @@ import (
 
 // --- fixtures ---
 
-// loadBaselineScan reads the committed baseline.json (63 findings,
-// registry 2.1.0, agility 40) into a ScanResult plus its raw bytes.
+// loadBaselineScan reads the committed baseline.json (23 findings,
+// registry 2.0.1, agility 40) into a ScanResult plus its raw bytes.
 func loadBaselineScan(t *testing.T) (model.ScanResult, []byte) {
 	t.Helper()
 	raw, err := os.ReadFile("../../baseline.json")
@@ -54,13 +54,13 @@ func embeddedYAML(t *testing.T) string {
 // downgradedMLKEM768Registry builds the V-1 scenario registry in
 // dir: the embedded algorithms.yaml with ML-KEM-768 downgraded
 // approved/high -> watch/medium (CIRG source, dated 2026-12-03)
-// and version bumped 2.1.0 -> 2.1.1. Same string-replacement
+// and version bumped 2.0.1 -> 2.0.2. Same string-replacement
 // approach as the coordinator's V-1 harness.
 func downgradedMLKEM768Registry(t *testing.T, dir string) string {
 	t.Helper()
 	embedded := embeddedYAML(t)
-	if strings.Count(embedded, `version: "2.1.0"`) != 1 {
-		t.Fatal("version 2.1.0 not found exactly once in algorithms.yaml")
+	if strings.Count(embedded, `version: "2.0.1"`) != 1 {
+		t.Fatal("version 2.0.1 not found exactly once in algorithms.yaml")
 	}
 	const mlkemBlock = "  - id: ML-KEM-768\n" +
 		"    family: structured-lattice\n" +
@@ -73,7 +73,7 @@ func downgradedMLKEM768Registry(t *testing.T, dir string) string {
 	if strings.Count(embedded, mlkemBlock) != 1 {
 		t.Fatal("ML-KEM-768 entry block not found exactly once in algorithms.yaml")
 	}
-	downgraded := strings.Replace(embedded, `version: "2.1.0"`, `version: "2.1.1"`, 1)
+	downgraded := strings.Replace(embedded, `version: "2.0.1"`, `version: "2.0.2"`, 1)
 	downgraded = strings.Replace(downgraded, mlkemBlock,
 		"  - id: ML-KEM-768\n"+
 			"    family: structured-lattice\n"+
@@ -175,7 +175,7 @@ func TestRescoreDowngradeFlipsSignatures(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("rescore exit = %d: %s %s", code, out, errOut)
 	}
-	if !strings.Contains(out, "registry 2.1.1") || !strings.Contains(out, "file:") {
+	if !strings.Contains(out, "registry 2.0.2") || !strings.Contains(out, "file:") {
 		t.Fatalf("rescore stdout should record the registry used and its version: %q", out)
 	}
 	for _, name := range []string{"scan.json", "cbom.json", "report.md", "report.html", "board.html", "rescore-diff.json"} {
@@ -193,11 +193,11 @@ func TestRescoreDowngradeFlipsSignatures(t *testing.T) {
 	}
 
 	result := readScanResult(t, filepath.Join(outDir, "scan.json"))
-	if result.RegistryVersion != "2.1.1" {
-		t.Errorf("RegistryVersion = %q, want 2.1.1", result.RegistryVersion)
+	if result.RegistryVersion != "2.0.2" {
+		t.Errorf("RegistryVersion = %q, want 2.0.2", result.RegistryVersion)
 	}
-	if len(result.Findings) != 63 {
-		t.Errorf("findings = %d, want 63 (rescore re-scores, it does not re-scan)", len(result.Findings))
+	if len(result.Findings) != 23 {
+		t.Errorf("findings = %d, want 23 (rescore re-scores, it does not re-scan)", len(result.Findings))
 	}
 	// Signature wave: pure ML-DSA-65/87 actions flip to composite/dual.
 	sig := waveByNumber(t, result, 2)
@@ -215,11 +215,11 @@ func TestRescoreDowngradeFlipsSignatures(t *testing.T) {
 	}
 
 	diff := readRescoreDiff(t, filepath.Join(outDir, "rescore-diff.json"))
-	if diff.OldRegistryVersion != "2.1.0" || diff.NewRegistryVersion != "2.1.1" {
-		t.Errorf("diff versions = %q -> %q, want 2.1.0 -> 2.1.1", diff.OldRegistryVersion, diff.NewRegistryVersion)
+	if diff.OldRegistryVersion != "2.0.1" || diff.NewRegistryVersion != "2.0.2" {
+		t.Errorf("diff versions = %q -> %q, want 2.0.1 -> 2.0.2", diff.OldRegistryVersion, diff.NewRegistryVersion)
 	}
 	if !diff.DiffAvailable {
-		t.Error("diff should be available: stored 2.1.0 matches the embedded registry")
+		t.Error("diff should be available: stored 2.0.1 matches the embedded registry")
 	}
 	if !strings.HasPrefix(diff.RegistrySource, "file:") {
 		t.Errorf("diff registry_source = %q, want file:<path>", diff.RegistrySource)
@@ -235,7 +235,7 @@ func TestRescoreDowngradeFlipsSignatures(t *testing.T) {
 	}
 	// V-1: no finding's Mosca risk moved on this inventory.
 	if len(diff.MoscaChanges) != 0 {
-		t.Errorf("mosca changes = %+v, want none (V-1: 0/38 moved)", diff.MoscaChanges)
+		t.Errorf("mosca changes = %+v, want none (V-1: 0/23 moved)", diff.MoscaChanges)
 	}
 	// The diff names ML-KEM-768 with both field moves, and annotates
 	// the signature findings/waves it moved.
@@ -326,8 +326,8 @@ func TestRescoreResultNilOldReg(t *testing.T) {
 	if diff != nil {
 		t.Fatalf("diff = %+v, want nil with no old registry", diff)
 	}
-	if result.RegistryVersion != "2.1.0" {
-		t.Errorf("RegistryVersion = %q, want 2.1.0", result.RegistryVersion)
+	if result.RegistryVersion != "2.0.1" {
+		t.Errorf("RegistryVersion = %q, want 2.0.1", result.RegistryVersion)
 	}
 	if len(result.Findings) != len(stored.Findings) {
 		t.Errorf("findings = %d, want %d", len(result.Findings), len(stored.Findings))
@@ -376,7 +376,7 @@ func TestRescoreRoutineEditNoMaterialChange(t *testing.T) {
 		t.Fatal("expected candidate note text not found in algorithms.yaml")
 	}
 	routine := strings.ReplaceAll(embedded, `note: "FIPS 203 default"`, `note: "FIPS 203 default (reworded)"`)
-	routine = strings.Replace(routine, `version: "2.1.0"`, `version: "2.1.1"`, 1)
+	routine = strings.Replace(routine, `version: "2.0.1"`, `version: "2.0.2"`, 1)
 	regPath := filepath.Join(dir, "registry.yaml")
 	if err := os.WriteFile(regPath, []byte(routine), 0o644); err != nil {
 		t.Fatal(err)
@@ -390,8 +390,8 @@ func TestRescoreRoutineEditNoMaterialChange(t *testing.T) {
 	}
 	stored, _ := loadBaselineScan(t)
 	result := readScanResult(t, filepath.Join(outDir, "scan.json"))
-	if result.RegistryVersion != "2.1.1" {
-		t.Errorf("RegistryVersion = %q, want 2.1.1", result.RegistryVersion)
+	if result.RegistryVersion != "2.0.2" {
+		t.Errorf("RegistryVersion = %q, want 2.0.2", result.RegistryVersion)
 	}
 	diff := readRescoreDiff(t, filepath.Join(outDir, "rescore-diff.json"))
 	if len(diff.RegistryChanges) != 0 {
@@ -456,8 +456,8 @@ func TestRescoreRejectsCBOM(t *testing.T) {
 func TestRescoreRejectsMissingFindings(t *testing.T) {
 	dir := t.TempDir()
 	for name, content := range map[string]string{
-		"nofield":  `{"root": ".", "registry_version": "2.1.0"}`,
-		"nullfind": `{"root": ".", "registry_version": "2.1.0", "findings": null}`,
+		"nofield":  `{"root": ".", "registry_version": "2.0.1"}`,
+		"nullfind": `{"root": ".", "registry_version": "2.0.1", "findings": null}`,
 	} {
 		path := filepath.Join(dir, name+".json")
 		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
@@ -539,27 +539,24 @@ func TestRescoreStoreRegistry(t *testing.T) {
 	scanPath, _ := writeBaselineScan(t, dir)
 
 	// Store holding the downgraded registry: it wins over embedded.
-	// A real store (registry.yaml + feed-state.json with the matching
-	// hash, as `pqc registry update` installs it) — a registry.yaml
-	// on its own is an inconsistent store and is refused (B2).
-	tmp := t.TempDir()
-	regPath := downgradedMLKEM768Registry(t, tmp)
-	yaml, err := os.ReadFile(regPath)
-	if err != nil {
+	storeDir := filepath.Join(dir, "store")
+	if err := os.MkdirAll(storeDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	storeDir, pub, _ := writeStore(t, string(yaml))
-	keyFile := writeKeyFile(t, pub)
+	regPath := downgradedMLKEM768Registry(t, storeDir)
+	if got := filepath.Base(regPath); got != "registry.yaml" {
+		t.Fatalf("downgraded registry must be named registry.yaml in the store, got %s", got)
+	}
 	outDir := filepath.Join(dir, "out")
 	code, out, errOut := capture(t, func() int {
-		return runRescore([]string{"--scan", scanPath, "--store", storeDir, "--verify-key", keyFile, "--out", outDir})
+		return runRescore([]string{"--scan", scanPath, "--store", storeDir, "--out", outDir})
 	})
 	if code != 0 {
 		t.Fatalf("rescore --store exit = %d: %s %s", code, out, errOut)
 	}
 	result := readScanResult(t, filepath.Join(outDir, "scan.json"))
-	if result.RegistryVersion != "2.1.1" {
-		t.Errorf("RegistryVersion = %q, want 2.1.1 from the store registry", result.RegistryVersion)
+	if result.RegistryVersion != "2.0.2" {
+		t.Errorf("RegistryVersion = %q, want 2.0.2 from the store registry", result.RegistryVersion)
 	}
 	if !strings.Contains(out, "store:") {
 		t.Errorf("rescore stdout should record the store source: %q", out)
@@ -578,59 +575,11 @@ func TestRescoreStoreRegistry(t *testing.T) {
 		t.Fatalf("rescore with empty --store exit = %d: %s %s", code, out, errOut)
 	}
 	result = readScanResult(t, filepath.Join(outDir2, "scan.json"))
-	if result.RegistryVersion != "2.1.0" {
-		t.Errorf("RegistryVersion = %q, want 2.1.0 (embedded fallback for an empty store)", result.RegistryVersion)
+	if result.RegistryVersion != "2.0.1" {
+		t.Errorf("RegistryVersion = %q, want 2.0.1 (embedded fallback for an empty store)", result.RegistryVersion)
 	}
 	if !strings.Contains(out, "embedded") {
 		t.Errorf("rescore stdout should record the embedded source: %q", out)
-	}
-}
-
-// TestRescoreTamperedStoreRegistryRefused (B2): a store registry
-// edited in place after install — hash no longer matching
-// feed-state.json — is refused loudly, never silently re-scored
-// against. The reviewer's repro: install the downgraded 2.1.1 feed,
-// restore ML-KEM-768 to approved/high in place, rescore must fail
-// while the same store's hash still matches nothing.
-func TestRescoreTamperedStoreRegistryRefused(t *testing.T) {
-	dir := t.TempDir()
-	scanPath, _ := writeBaselineScan(t, dir)
-
-	tmp := t.TempDir()
-	regPath := downgradedMLKEM768Registry(t, tmp)
-	yaml, err := os.ReadFile(regPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	storeDir, pub, _ := writeStore(t, string(yaml))
-	keyFile := writeKeyFile(t, pub)
-
-	// Sanity: the untampered store rescores fine.
-	outDir := filepath.Join(dir, "out-good")
-	code, _, errOut := capture(t, func() int {
-		return runRescore([]string{"--scan", scanPath, "--store", storeDir, "--verify-key", keyFile, "--out", outDir})
-	})
-	if code != 0 {
-		t.Fatalf("rescore against the good store exit = %d: %s", code, errOut)
-	}
-
-	// Tamper: restore ML-KEM-768 to approved/high in place, version
-	// unchanged, feed-state.json untouched — exactly the reviewer's
-	// repro. The installed file is now the embedded registry with
-	// only its version bumped to 2.1.1.
-	restored := bumpVersion(loadEmbeddedYAML(t), "2.1.1")
-	writeFile(t, filepath.Join(storeDir, "registry.yaml"), restored)
-
-	outDir2 := filepath.Join(dir, "out-tampered")
-	code, _, errOut = capture(t, func() int {
-		return runRescore([]string{"--scan", scanPath, "--store", storeDir, "--verify-key", keyFile, "--out", outDir2})
-	})
-	if code != 1 {
-		t.Fatalf("rescore against the tampered store exit = %d, want 1", code)
-	}
-	mustContain(t, errOut, "store inconsistent", "tampered-store stderr")
-	if _, err := os.Stat(filepath.Join(outDir2, "scan.json")); !os.IsNotExist(err) {
-		t.Errorf("rescore wrote outputs against a tampered store")
 	}
 }
 
@@ -640,7 +589,7 @@ func TestRescoreOldRegistryFlagAndUnavailableDiff(t *testing.T) {
 	regPath := downgradedMLKEM768Registry(t, dir)
 
 	// Explicit --old-registry (a copy of the embedded registry):
-	// diff available, old 2.1.0 -> new 2.1.1.
+	// diff available, old 2.0.1 -> new 2.0.2.
 	embeddedPath := filepath.Join(dir, "old.yaml")
 	embedded, err := os.ReadFile("../../internal/registry/algorithms.yaml")
 	if err != nil {
@@ -657,8 +606,8 @@ func TestRescoreOldRegistryFlagAndUnavailableDiff(t *testing.T) {
 		t.Fatalf("rescore --old-registry exit = %d: %s", code, errOut)
 	}
 	diff := readRescoreDiff(t, filepath.Join(outDir, "rescore-diff.json"))
-	if !diff.DiffAvailable || diff.OldRegistryVersion != "2.1.0" || diff.NewRegistryVersion != "2.1.1" {
-		t.Errorf("diff with --old-registry = %+v, want available 2.1.0 -> 2.1.1", diff)
+	if !diff.DiffAvailable || diff.OldRegistryVersion != "2.0.1" || diff.NewRegistryVersion != "2.0.2" {
+		t.Errorf("diff with --old-registry = %+v, want available 2.0.1 -> 2.0.2", diff)
 	}
 
 	// Stored scan whose registry version matches nothing and no
@@ -666,7 +615,7 @@ func TestRescoreOldRegistryFlagAndUnavailableDiff(t *testing.T) {
 	// reported unavailable — never invented.
 	stored, raw := loadBaselineScan(t)
 	_ = stored
-	unknown := strings.Replace(string(raw), `"registry_version": "2.1.0"`, `"registry_version": "9.9.9"`, 1)
+	unknown := strings.Replace(string(raw), `"registry_version": "2.0.1"`, `"registry_version": "9.9.9"`, 1)
 	unknownPath := filepath.Join(dir, "unknown.json")
 	if err := os.WriteFile(unknownPath, []byte(unknown), 0o644); err != nil {
 		t.Fatal(err)
@@ -687,313 +636,5 @@ func TestRescoreOldRegistryFlagAndUnavailableDiff(t *testing.T) {
 	}
 	if !strings.Contains(out, "diff unavailable") {
 		t.Errorf("rescore stdout should say the diff is unavailable: %q", out)
-	}
-}
-
-// --- v1.1 judge fix-round regressions (M1, M2, M3) ---
-
-func TestRescoreTamperedStoreWithRecomputedHashRefused(t *testing.T) {
-	// M1, the judge's repro via rescore: install the downgraded
-	// 2.1.1 feed, restore ML-KEM-768 to approved/high in place,
-	// recompute the SHA-256 in feed-state.json, keep the stale
-	// .sig. Rescore must refuse with a check 1 (signature) error
-	// and write no outputs.
-	dir := t.TempDir()
-	scanPath, _ := writeBaselineScan(t, dir)
-	tmp := t.TempDir()
-	regPath := downgradedMLKEM768Registry(t, tmp)
-	yaml, err := os.ReadFile(regPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	storeDir, pub, _ := writeStore(t, string(yaml))
-	keyFile := writeKeyFile(t, pub)
-	// Sanity: the untampered store rescores fine.
-	outDir := filepath.Join(dir, "out-good")
-	code, _, errOut := capture(t, func() int {
-		return runRescore([]string{"--scan", scanPath, "--store", storeDir, "--verify-key", keyFile, "--out", outDir})
-	})
-	if code != 0 {
-		t.Fatalf("rescore against the good store exit = %d: %s", code, errOut)
-	}
-	// Tamper: restore the embedded registry (version bumped) in
-	// place, recompute the hash, keep the stale .sig.
-	restored := bumpVersion(loadEmbeddedYAML(t), "2.1.1")
-	writeFile(t, filepath.Join(storeDir, "registry.yaml"), restored)
-	rewriteStoreHash(t, storeDir)
-	outDir2 := filepath.Join(dir, "out-tampered")
-	code, _, errOut = capture(t, func() int {
-		return runRescore([]string{"--scan", scanPath, "--store", storeDir, "--verify-key", keyFile, "--out", outDir2})
-	})
-	if code != 1 {
-		t.Fatalf("rescore against the tampered store exit = %d, want 1", code)
-	}
-	mustContain(t, errOut, "check 1", "tampered-store stderr")
-	if _, err := os.Stat(filepath.Join(outDir2, "scan.json")); !os.IsNotExist(err) {
-		t.Errorf("rescore wrote outputs against a tampered store")
-	}
-}
-
-func TestRescoreRollbackStoreRefused(t *testing.T) {
-	// M2: rescore the baseline scan under the downgraded 2.1.1
-	// registry (via --registry), then roll the store back to a
-	// legitimately-signed 2.1.0 store. The second rescore must
-	// refuse loudly — never silently re-score the alerted registry
-	// as sound.
-	dir := t.TempDir()
-	scanPath, _ := writeBaselineScan(t, dir)
-	tmp := t.TempDir()
-	regPath := downgradedMLKEM768Registry(t, tmp)
-	outDir := filepath.Join(dir, "out-202")
-	code, _, errOut := capture(t, func() int {
-		return runRescore([]string{"--scan", scanPath, "--registry", regPath, "--out", outDir})
-	})
-	if code != 0 {
-		t.Fatalf("rescore under 2.1.1 exit = %d: %s", code, errOut)
-	}
-	rescoredPath := filepath.Join(outDir, "scan.json")
-	rescored := readScanResult(t, rescoredPath)
-	if rescored.RegistryVersion != "2.1.1" {
-		t.Fatalf("rescored RegistryVersion = %q, want 2.1.1", rescored.RegistryVersion)
-	}
-	// Roll back: a legitimately-signed 2.1.0 store.
-	storeDir, pub, _ := writeStore(t, loadEmbeddedYAML(t))
-	keyFile := writeKeyFile(t, pub)
-	outDir2 := filepath.Join(dir, "out-rollback")
-	code, _, errOut = capture(t, func() int {
-		return runRescore([]string{"--scan", rescoredPath, "--store", storeDir, "--verify-key", keyFile, "--out", outDir2})
-	})
-	if code != 1 {
-		t.Fatalf("rollback rescore exit = %d, want 1 (refusal)", code)
-	}
-	mustContain(t, errOut, "older than the registry version the stored scan was scored under", "rollback stderr")
-	if _, err := os.Stat(filepath.Join(outDir2, "scan.json")); !os.IsNotExist(err) {
-		t.Errorf("rescore wrote outputs against a rolled-back store")
-	}
-}
-
-func TestRescoreStoreKeyFingerprint(t *testing.T) {
-	// M3: rescore enforces the same key-fingerprint binding watch
-	// does. A store signed by a test key is refused under the
-	// default (embedded) key, and re-scores fine under --verify-key
-	// naming its key.
-	dir := t.TempDir()
-	scanPath, _ := writeBaselineScan(t, dir)
-	tmp := t.TempDir()
-	regPath := downgradedMLKEM768Registry(t, tmp)
-	yaml, err := os.ReadFile(regPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	storeDir, pub, _ := writeStore(t, string(yaml))
-	// Default key (embedded): refused loudly.
-	outDir := filepath.Join(dir, "out-default-key")
-	code, _, errOut := capture(t, func() int {
-		return runRescore([]string{"--scan", scanPath, "--store", storeDir, "--out", outDir})
-	})
-	if code != 1 {
-		t.Fatalf("rescore under the wrong key exit = %d, want 1", code)
-	}
-	mustContain(t, errOut, "key fingerprint mismatch", "key-mismatch stderr")
-	mustContain(t, errOut, "possible silent key swap", "key-mismatch stderr")
-	// --verify-key naming the store's key: re-scores fine.
-	keyFile := writeKeyFile(t, pub)
-	outDir2 := filepath.Join(dir, "out-verify-key")
-	code, _, errOut = capture(t, func() int {
-		return runRescore([]string{"--scan", scanPath, "--store", storeDir, "--verify-key", keyFile, "--out", outDir2})
-	})
-	if code != 0 {
-		t.Fatalf("rescore under --verify-key exit = %d: %s", code, errOut)
-	}
-	result := readScanResult(t, filepath.Join(outDir2, "scan.json"))
-	if result.RegistryVersion != "2.1.1" {
-		t.Errorf("RegistryVersion = %q, want 2.1.1 from the store registry", result.RegistryVersion)
-	}
-}
-
-func TestRescoreForgedStateVersionRefused(t *testing.T) {
-	// Judge r2 M1 via rescore: rescore the baseline scan under
-	// the downgraded 2.1.1 registry, then roll the store back to
-	// a legitimately-signed 2.1.0 store with the state version
-	// forged to the anchor ("2.1.1"). Rescore must refuse at
-	// load and write no outputs — the rollback check reads the
-	// signed registry version now, and LoadStore binds the state
-	// to it.
-	dir := t.TempDir()
-	scanPath, _ := writeBaselineScan(t, dir)
-	tmp := t.TempDir()
-	regPath := downgradedMLKEM768Registry(t, tmp)
-	outDir := filepath.Join(dir, "out-202")
-	code, _, errOut := capture(t, func() int {
-		return runRescore([]string{"--scan", scanPath, "--registry", regPath, "--out", outDir})
-	})
-	if code != 0 {
-		t.Fatalf("rescore under 2.1.1 exit = %d: %s", code, errOut)
-	}
-	rescoredPath := filepath.Join(outDir, "scan.json")
-	rescored := readScanResult(t, rescoredPath)
-	if rescored.RegistryVersion != "2.1.1" {
-		t.Fatalf("rescored RegistryVersion = %q, want 2.1.1", rescored.RegistryVersion)
-	}
-	// Roll back + forge the state version to the anchor.
-	storeDir, pub, _ := writeStore(t, loadEmbeddedYAML(t))
-	keyFile := writeKeyFile(t, pub)
-	rewriteStoreState(t, storeDir, func(fs *registry.FeedState) { fs.Version = "2.1.1" })
-	outDir2 := filepath.Join(dir, "out-forged")
-	code, _, errOut = capture(t, func() int {
-		return runRescore([]string{"--scan", rescoredPath, "--store", storeDir, "--verify-key", keyFile, "--out", outDir2})
-	})
-	if code != 1 {
-		t.Fatalf("forged-version rescore exit = %d, want 1 (refusal)", code)
-	}
-	mustContain(t, errOut, "records version", "forged-version stderr")
-	if _, err := os.Stat(filepath.Join(outDir2, "scan.json")); !os.IsNotExist(err) {
-		t.Errorf("rescore wrote outputs against a forged-version store")
-	}
-}
-
-func TestRescoreMissingScanRegistryVersionRefused(t *testing.T) {
-	// Judge r2 m2: a stored scan with no recorded registry version
-	// carries no rollback anchor, so a store registry must not be
-	// used against it — fail-closed, never silent acceptance.
-	dir := t.TempDir()
-	_, raw := loadBaselineScan(t)
-	noversion := strings.Replace(string(raw), `"registry_version": "2.1.0"`, `"registry_version": ""`, 1)
-	if noversion == string(raw) {
-		t.Fatal("baseline scan has no registry_version to blank")
-	}
-	noversionPath := filepath.Join(dir, "noversion.json")
-	if err := os.WriteFile(noversionPath, []byte(noversion), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	storeDir, pub, _ := writeStore(t, loadEmbeddedYAML(t))
-	keyFile := writeKeyFile(t, pub)
-	outDir := filepath.Join(dir, "out")
-	code, _, errOut := capture(t, func() int {
-		return runRescore([]string{"--scan", noversionPath, "--store", storeDir, "--verify-key", keyFile, "--out", outDir})
-	})
-	if code != 1 {
-		t.Fatalf("rescore with unversioned scan exit = %d, want 1 (refusal)", code)
-	}
-	mustContain(t, errOut, "no registry version", "unversioned-scan stderr")
-	if _, err := os.Stat(filepath.Join(outDir, "scan.json")); !os.IsNotExist(err) {
-		t.Errorf("rescore wrote outputs against an unversioned scan")
-	}
-}
-
-func TestRescoreEmptiedStoreFallbackRefused(t *testing.T) {
-	// Judge r3 M2 via rescore: rescore the baseline scan under
-	// the downgraded 2.1.1 registry (via --registry), then empty
-	// the store — delete registry.yaml + feed-state.json, or the
-	// whole store directory. The next rescore must refuse loudly
-	// (the embedded registry 2.1.0 is older than the 2.1.1 the
-	// stored scan was scored under) and write no outputs. The
-	// legitimate embedded path is unaffected: re-scoring the
-	// baseline scan (2.1.0) with an empty store exits 0 — anchor
-	// equals resolved version, so no regression.
-	//
-	// m1 (judge r8) splits the two variants: a store reduced
-	// to only its .sig is a damaged store, refused at the store
-	// load ("no registry installed") before any fallback — so
-	// the baseline rescore refuses there too. Only a genuinely
-	// absent store falls through to embedded.
-	for _, variant := range []string{"files", "dir"} {
-		dir := t.TempDir()
-		scanPath, _ := writeBaselineScan(t, dir)
-		tmp := t.TempDir()
-		regPath := downgradedMLKEM768Registry(t, tmp)
-		outDir := filepath.Join(dir, "out-202")
-		code, _, errOut := capture(t, func() int {
-			return runRescore([]string{"--scan", scanPath, "--registry", regPath, "--out", outDir})
-		})
-		if code != 0 {
-			t.Fatalf("[%s] rescore under 2.1.1 exit = %d: %s", variant, code, errOut)
-		}
-		rescoredPath := filepath.Join(outDir, "scan.json")
-		// Empty the store (a 2.1.0 store, emptied — its contents
-		// no longer matter, only its absence does).
-		storeDir, pub, _ := writeStore(t, loadEmbeddedYAML(t))
-		keyFile := writeKeyFile(t, pub)
-		if variant == "files" {
-			if err := os.Remove(filepath.Join(storeDir, "registry.yaml")); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Remove(filepath.Join(storeDir, "feed-state.json")); err != nil {
-				t.Fatal(err)
-			}
-		} else {
-			if err := os.RemoveAll(storeDir); err != nil {
-				t.Fatal(err)
-			}
-		}
-		outDir2 := filepath.Join(dir, "out-emptied")
-		code, _, errOut = capture(t, func() int {
-			return runRescore([]string{"--scan", rescoredPath, "--store", storeDir, "--verify-key", keyFile, "--out", outDir2})
-		})
-		if code != 1 {
-			t.Fatalf("[%s] emptied-store rescore exit = %d, want 1 (refusal)", variant, code)
-		}
-		if variant == "files" {
-			// m1 (judge r8): lone .sig is a damaged store.
-			mustContain(t, errOut, "no registry installed", "emptied-store stderr")
-		} else {
-			mustContain(t, errOut, "older than the registry version the stored scan was scored under", "emptied-store stderr")
-		}
-		if _, err := os.Stat(filepath.Join(outDir2, "scan.json")); !os.IsNotExist(err) {
-			t.Errorf("[%s] rescore wrote outputs against an emptied store", variant)
-		}
-		// Legitimate embedded path: the baseline scan (2.1.0)
-		// against the empty store exits 0. A lone .sig is not
-		// an empty store (m1): the baseline rescore refuses
-		// there too.
-		if variant == "files" {
-			outDir3 := filepath.Join(dir, "out-baseline")
-			code, _, errOut = capture(t, func() int {
-				return runRescore([]string{"--scan", scanPath, "--store", storeDir, "--verify-key", keyFile, "--out", outDir3})
-			})
-			if code == 0 {
-				t.Fatalf("[%s] baseline rescore with .sig-only store exit = 0, want non-zero (refused)", variant)
-			}
-			mustContain(t, errOut, "no registry installed", "baseline .sig-only stderr")
-			continue
-		}
-		outDir3 := filepath.Join(dir, "out-baseline")
-		code, _, errOut = capture(t, func() int {
-			return runRescore([]string{"--scan", scanPath, "--store", storeDir, "--verify-key", keyFile, "--out", outDir3})
-		})
-		if code != 0 {
-			t.Fatalf("[%s] baseline rescore with empty store exit = %d, want 0: %s", variant, code, errOut)
-		}
-	}
-}
-
-func TestRescoreSigOnlyStoreRefused(t *testing.T) {
-	// m1 (judge r8): a store reduced to only its .sig is a
-	// damaged store, not an empty one — rescore must refuse
-	// loudly instead of silently falling back to the embedded
-	// registry (which could mask a downgrade the store's
-	// registry once held). An empty store dir still falls
-	// through to embedded (TestRescoreStoreRegistry); a lone
-	// .sig proves a store existed and lost its registry.
-	dir := t.TempDir()
-	scanPath, _ := writeBaselineScan(t, dir)
-	storeDir, pub, _ := writeStore(t, loadEmbeddedYAML(t))
-	keyFile := writeKeyFile(t, pub)
-	if err := os.Remove(filepath.Join(storeDir, "registry.yaml")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(filepath.Join(storeDir, "feed-state.json")); err != nil {
-		t.Fatal(err)
-	}
-	outDir := filepath.Join(dir, "out")
-	code, _, errOut := capture(t, func() int {
-		return runRescore([]string{"--scan", scanPath, "--store", storeDir, "--verify-key", keyFile, "--out", outDir})
-	})
-	if code == 0 {
-		t.Fatalf("rescore with .sig-only store exit = 0, want non-zero (refused)")
-	}
-	mustContain(t, errOut, "no registry installed", "rescore .sig-only stderr")
-	if _, err := os.Stat(filepath.Join(outDir, "scan.json")); !os.IsNotExist(err) {
-		t.Errorf("rescore wrote outputs against a .sig-only store")
 	}
 }

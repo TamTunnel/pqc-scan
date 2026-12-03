@@ -11,20 +11,13 @@
 #
 # State: ./pqc-watch-state persists across runs via actions/cache, so
 # the watch de-duplicates (one alert per registry version + affected
-# set) instead of alerting forever. Cache entries are immutable and an
-# exact key hit skips the save, and the combined action only saves on
-# job success -- but an alert run FAILS the job, which is exactly the
-# run whose state must persist. So: split restore/save, a unique key
-# per run (restore-keys picks up the newest prior state), and save
-# with if: always() whenever the watch step actually ran. If the cache is ever lost or
-# partially lost, the watch treats the missing state as untrusted: it
-# re-derives alerts from the stored scan's registry version and
-# re-alerts from scratch, or fails loudly if the old registry cannot
-# be reconstructed — it never reports "nothing moved" from an empty
-# or partial state. The registry is the one built into the binary
-# from internal/registry/algorithms.yaml at HEAD; a feed installed
-# with `pqc registry update` would replace it via the store, which
-# this workflow does not use.
+# set) instead of alerting forever. If the cache is ever lost, the
+# watch re-establishes its baseline from the embedded registry and
+# re-alerts from scratch (safe direction — it never reports "nothing
+# moved" from an empty state). The registry is the one built into the
+# binary from internal/registry/algorithms.yaml at HEAD; a feed
+# installed with `pqc registry update` would replace it via the store,
+# which this workflow does not use.
 #
 # On an alert the job fails and alerts.json is uploaded as an artifact.
 # A run with no alert passes. The rescore diff is always uploaded so a
@@ -48,7 +41,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.27"
+          go-version: "1.24"
 
       - name: Build pqc
         run: go build -o pqc ./cmd/pqc
@@ -57,27 +50,16 @@ jobs:
         run: ./pqc scan . --out ./pqc-out
 
       - name: Restore watch state
-        uses: actions/cache/restore@v4
+        uses: actions/cache@v4
         with:
           path: pqc-watch-state
-          key: pqc-watch-state-v2-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            pqc-watch-state-v2-
-            pqc-watch-state-v1
+          key: pqc-watch-state-v1
 
       - name: Re-score the committed baseline against the current registry
         run: ./pqc rescore --scan baseline.json --out ./pqc-rescore
 
       - name: Watch for material registry moves
-        id: watch
         run: ./pqc watch --scan baseline.json --state ./pqc-watch-state
-
-      - name: Save watch state (including after an alert failure)
-        if: always() && steps.watch.outcome != 'skipped'
-        uses: actions/cache/save@v4
-        with:
-          path: pqc-watch-state
-          key: pqc-watch-state-v2-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Upload rescore diff
         if: always()

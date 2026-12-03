@@ -11,15 +11,10 @@
 // input is refused.
 //
 // Registry resolution: explicit --registry wins; else the active
-// registry from the store dir (default $HOME/.pqc — loaded through
-// registry.LoadStore, which re-verifies the store at load time:
-// signature, key-fingerprint binding, recorded public key, hash
-// chain, and the state bound to the signed bytes — against the
-// verifying key (--verify-key, else the embedded maintainer key),
-// before the registry is used for anything); else
-// the embedded registry. A registry file that fails the strict parser
-// is a hard error — there is no fallback to the embedded registry,
-// ever.
+// registry from the store dir (default $HOME/.pqc — registry.yaml in
+// that dir, loaded with the strict parser); else the embedded
+// registry. A registry file that fails the strict parser is a hard
+// error — there is no fallback to the embedded registry, ever.
 //
 // Determinism (W-18): same inputs twice produce byte-identical
 // outputs. All diff lists are sorted, no timestamps are added, and
@@ -28,7 +23,6 @@
 package main
 
 import (
-	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -40,7 +34,6 @@ import (
 	"github.com/tamtunnel/pqc-scan/internal/cbom"
 	"github.com/tamtunnel/pqc-scan/internal/model"
 	"github.com/tamtunnel/pqc-scan/internal/registry"
-	"github.com/tamtunnel/pqc-scan/internal/score"
 )
 
 // --- rescore-diff.json shape ---
@@ -71,12 +64,7 @@ import (
 // is invented. Empty lists marshal as [] (never null).
 
 type rescoreDiff struct {
-	OldRegistryVersion string `json:"old_registry_version"`
-	// CountdownAnchor states the date Mosca days-to-disallowance
-	// countdowns are anchored at (the stored scan's scored_at, not
-	// the rescore day) so a reader never mistakes a stale countdown
-	// for a fresh one (judge v1.4 should-fix).
-	CountdownAnchor    string                    `json:"countdown_anchor"`
+	OldRegistryVersion string                    `json:"old_registry_version"`
 	NewRegistryVersion string                    `json:"new_registry_version"`
 	RegistrySource     string                    `json:"registry_source"`
 	DiffAvailable      bool                      `json:"diff_available"`
@@ -144,12 +132,11 @@ func runRescore(args []string) int {
 	scanFile := fs.String("scan", "", "saved scan JSON file (model.ScanResult JSON)")
 	registryFile := fs.String("registry", "", "registry YAML file (default: active registry in the store, else embedded)")
 	storeDir := fs.String("store", "", "store directory holding the active registry.yaml (default $HOME/.pqc)")
-	verifyKeyFile := fs.String("verify-key", "", "base64 public-key file to verify the store feed against instead of the embedded maintainer key")
 	oldRegistryFile := fs.String("old-registry", "", "registry YAML file the stored scan was scored under (default: embedded registry when its version matches the stored scan)")
 	outDir := fs.String("out", "", "output directory (default: rescore/ next to the input scan.json)")
 	lifetime := fs.Int("lifetime", 10, "data lifetime in years for Mosca scoring")
 	migration := fs.Int("migration", 3, "migration effort in years for Mosca scoring")
-	pos, err := parseFlags(fs, args, map[string]bool{"scan": true, "registry": true, "store": true, "verify-key": true, "old-registry": true, "out": true, "lifetime": true, "migration": true})
+	pos, err := parseFlags(fs, args, map[string]bool{"scan": true, "registry": true, "store": true, "old-registry": true, "out": true, "lifetime": true, "migration": true})
 	if err != nil {
 		fmt.Fprintf(stderr, "pqc rescore: %v\n", err)
 		usage()
@@ -212,44 +199,9 @@ func runRescore(args []string) int {
 		}
 	}
 
-	resolved, err := resolveRescoreRegistry(*registryFile, *storeDir, *verifyKeyFile)
+	resolved, err := resolveRescoreRegistry(*registryFile, *storeDir)
 	if err != nil {
 		fmt.Fprintf(stderr, "pqc rescore: %v\n", err)
-		return 1
-	}
-
-	// A stored scan with no recorded registry version carries no
-	// rollback anchor: the M2 check below cannot run against it,
-	// so using a store registry against it would be fail-open
-	// (m2) — a rolled-back store would re-score silently. Refuse
-	// loudly; re-run `pqc scan` to produce a scan that records
-	// its registry version. The embedded/explicit-registry paths
-	// have no store and no anchor to check, so they are unaffected.
-	if resolved.feedState != nil && stored.RegistryVersion == "" {
-		fmt.Fprintf(stderr, "pqc rescore: refusing to re-score %s against the feed store: the stored scan records no registry version, so a rolled-back store cannot be detected — re-run `pqc scan` to produce a scan with a recorded registry version\n", in)
-		return 1
-	}
-
-	// Load-time rollback protection (M2, judge r3): the RESOLVED
-	// registry — store or embedded fallback — older than the
-	// registry version the stored scan was scored under is refused,
-	// loudly. The check used to be gated on a store being present
-	// (resolved.feedState != nil), so an emptied store silently
-	// fell back to the embedded registry and re-scored the alerted
-	// registry as sound with exit 0. The anchor is the stored
-	// scan's recorded registry version. The version compared is the
-	// SIGNED registry version (resolved.reg.Version) — never the
-	// state's copy of it: LoadStore binds the state to the signed
-	// bytes, but the decision itself must read the authority, not
-	// the cache (judge r2 M1). The explicit --registry path is a
-	// user override, so it is not refused.
-	if !resolved.explicit && stored.RegistryVersion != "" &&
-		registry.CompareVersions(resolved.reg.Version, stored.RegistryVersion) < 0 {
-		source := "feed store registry"
-		if resolved.feedState == nil {
-			source = "embedded registry (the feed store is empty or missing)"
-		}
-		fmt.Fprintf(stderr, "pqc rescore: refusing to use %s %s: it is older than the registry version the stored scan was scored under (%s) — a rolled-back registry; re-run `pqc registry update`\n", source, resolved.reg.Version, stored.RegistryVersion)
 		return 1
 	}
 	oldReg, diffNote, err := resolveOldRegistry(*oldRegistryFile, stored)
@@ -272,15 +224,14 @@ func runRescore(args []string) int {
 		return 1
 	}
 	resDiff := buildRescoreDiff(stored, rescored, diff, oldReg, resolved.reg.Model(), oldReg != nil, resolved.source)
-	resDiff.CountdownAnchor = countdownAnchor(stored, resolved.reg)
 	if err := writeRescoreDiff(out, resDiff); err != nil {
 		fmt.Fprintf(stderr, "pqc rescore: %v\n", err)
 		return 1
 	}
 
-	fmt.Fprintf(stdout, "pqc rescore: registry %s (%s); agility %d -> %d; %d mosca change(s), %d wave change(s), %d registry change(s); countdowns anchored at %s; wrote scan.json, cbom.json, report.md, report.html, board.html, rescore-diff.json to %s\n",
+	fmt.Fprintf(stdout, "pqc rescore: registry %s (%s); agility %d -> %d; %d mosca change(s), %d wave change(s), %d registry change(s); wrote scan.json, cbom.json, report.md, report.html, board.html, rescore-diff.json to %s\n",
 		resolved.reg.Version, resolved.source, stored.Agility.Total, rescored.Agility.Total,
-		len(resDiff.MoscaChanges), len(resDiff.WaveChanges), len(resDiff.RegistryChanges), resDiff.CountdownAnchor, out)
+		len(resDiff.MoscaChanges), len(resDiff.WaveChanges), len(resDiff.RegistryChanges), out)
 	if oldReg == nil {
 		fmt.Fprintf(stdout, "pqc rescore: registry diff unavailable — %s\n", diffNote)
 	}
@@ -290,38 +241,24 @@ func runRescore(args []string) int {
 // --- registry resolution ---
 
 type resolvedRegistry struct {
-	reg       *registry.Registry
-	source    string              // "file:<path>" | "store:<path>" | "embedded"
-	feedState *registry.FeedState // nil when the registry did not come from the store
-	// explicit is true when the registry came from an explicit
-	// --registry file: a user override, so the load-time rollback
-	// check does not apply to it (judge r3 M2).
-	explicit bool
+	reg    *registry.Registry
+	source string // "file:<path>" | "store:<path>" | "embedded"
 }
 
 // resolveRescoreRegistry picks the registry for a rescore: an
 // explicit --registry file wins; else the active registry from the
-// store dir, loaded through registry.LoadStore so a store whose
-// registry was tampered with, signed by another key, or rolled
-// back is refused loudly — never silently re-scored against (M1–
-// M3) — and never silently fallen back to embedded (B2); else the
-// embedded registry. Only a store holding no files at all falls
-// through to embedded — a store holding a registry.yaml without a
-// matching feed-state.json is an inconsistent store, not an absent
-// one, and LoadStore refuses it. The fall-through is not a
-// rollback loophole: the caller applies the load-time rollback
-// check to the resolved registry whatever its source (judge r3
-// M2), so an emptied store cannot silently re-score under the
-// older embedded registry. A registry file that fails the
-// strict parser is a hard error, never a silent fallback to
-// embedded — same rule as --registry.
-func resolveRescoreRegistry(registryFile, storeDir, verifyKeyFile string) (resolvedRegistry, error) {
+// store dir (registry.yaml there, strict parser); else the embedded
+// registry. A store file that exists but fails the strict parser is
+// a hard error, never a silent fallback to embedded — same rule as
+// --registry. A missing store file simply means "no active registry
+// installed yet" and falls through to embedded.
+func resolveRescoreRegistry(registryFile, storeDir string) (resolvedRegistry, error) {
 	if registryFile != "" {
 		reg, err := loadRegistry(registryFile, false)
 		if err != nil {
 			return resolvedRegistry{}, fmt.Errorf("load registry %s: %w", registryFile, err)
 		}
-		return resolvedRegistry{reg: reg, source: "file:" + registryFile, explicit: true}, nil
+		return resolvedRegistry{reg: reg, source: "file:" + registryFile}, nil
 	}
 	if storeDir == "" {
 		home, err := os.UserHomeDir()
@@ -336,26 +273,14 @@ func resolveRescoreRegistry(registryFile, storeDir, verifyKeyFile string) (resol
 		storeDir = filepath.Join(home, ".pqc")
 	}
 	storePath := filepath.Join(storeDir, "registry.yaml")
-	if storeHasFiles(storeDir) {
-		// The store is in use: verify it through LoadStore, which
-		// re-verifies the store at load time — signature,
-		// key-fingerprint binding, recorded public key, hash
-		// chain — against the verifying key (--verify-key, else
-		// the embedded maintainer key), before the registry is
-		// trusted. An in-place edit of the installed registry (a
-		// recomputed hash does not help — the signature is
-		// re-checked), a missing .sig or state file, a key
-		// mismatch, or an unparsable registry is a loud error —
-		// never silent use, and never a fallback to embedded (M1–M3, B2).
-		key, kerr := resolveVerifyKey(verifyKeyFile)
-		if kerr != nil {
-			return resolvedRegistry{}, kerr
-		}
-		reg, feedState, err := registry.LoadStore(storeDir, ed25519.PublicKey(key))
+	if _, err := os.Stat(storePath); err == nil {
+		reg, err := registry.LoadFile(storePath)
 		if err != nil {
-			return resolvedRegistry{}, fmt.Errorf("load active registry from store %s: %w", storeDir, err)
+			return resolvedRegistry{}, fmt.Errorf("load active registry %s: %w", storePath, err)
 		}
-		return resolvedRegistry{reg: reg, source: "store:" + storePath, feedState: feedState}, nil
+		return resolvedRegistry{reg: reg, source: "store:" + storePath}, nil
+	} else if err != nil && !os.IsNotExist(err) {
+		return resolvedRegistry{}, fmt.Errorf("stat active registry %s: %w", storePath, err)
 	}
 	reg, err := registry.Load()
 	if err != nil {
@@ -711,21 +636,4 @@ func uuidFromHash(sum [32]byte) string {
 	b[6] = (b[6] & 0x0f) | 0x50
 	b[8] = (b[8] & 0x3f) | 0x80
 	return fmt.Sprintf("urn:uuid:%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
-}
-
-// countdownAnchor describes the scored-at anchor rescoreResult
-// used (scoredAtFor): the stored scan's scored_at when present —
-// countdowns do NOT advance to the rescore day — else the
-// registry's own date, else today. Stated in stdout and
-// rescore-diff.json so the anchor is never implicit.
-func countdownAnchor(stored model.ScanResult, reg *registry.Registry) string {
-	if stored.ScoredAt != "" {
-		return stored.ScoredAt + " (stored scan scored_at, not the rescore day)"
-	}
-	if reg != nil {
-		if d := score.RegistryDate(reg.Model()); d != "" {
-			return d + " (registry date; stored scan has no scored_at)"
-		}
-	}
-	return scoredAtFor(stored, reg).Format("2006-01-02") + " (today; stored scan has no scored_at and registry is dateless)"
 }
