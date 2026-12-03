@@ -213,6 +213,24 @@ func installFeed(t *testing.T, store string, pub ed25519.PublicKey, priv ed25519
 	}
 }
 
+// installFeedGap mirrors installFeed but installs with a hash-chain
+// gap (allowGap=true) — a feed whose manifest names a previous
+// version the store does not hold, e.g. a restore feed that skips
+// the downgraded version. The gap is recorded loudly in
+// feed-state.json, exactly like `pqc registry update
+// --allow-feed-gap`.
+func installFeedGap(t *testing.T, store string, pub ed25519.PublicKey, priv ed25519.PrivateKey, regYAML string) {
+	t.Helper()
+	feedDir := t.TempDir()
+	feedPath := filepath.Join(feedDir, "registry.yaml")
+	sigPath := feedPath + ".sig"
+	writeFile(t, feedPath, regYAML)
+	writeFile(t, sigPath, base64.StdEncoding.EncodeToString(ed25519.Sign(priv, []byte(regYAML)))+"\n")
+	if _, err := registry.InstallFeed(feedPath, sigPath, store, pub, true, nil); err != nil {
+		t.Fatalf("InstallFeed (gap) failed: %v", err)
+	}
+}
+
 // rewriteScanVersionAll rewrites every "registry_version" value in
 // a scan JSON (the top-level claim and the plan's own stamp) to
 // version — what a real re-scan produces. A re-scan rebuilds the
@@ -1852,7 +1870,7 @@ func TestWatchPartialTransitionWarns(t *testing.T) {
 	// unchecked step (the forged case: the weakening was never
 	// raised).
 	mustContain(t, out, "verification-gap", "forged-state stdout")
-	mustContain(t, out, "0 alert(s) on record", "forged-state stdout")
+	mustContain(t, out, "0 alert(s) currently on record", "forged-state stdout")
 	mustContain(t, out, "1 alert(s)", "forged-state stdout")
 	// The verified-suffix verdict is still reported alongside
 	// the gap alert — the suffix was clean — but never as a bare
@@ -1955,8 +1973,8 @@ func TestWatchVerificationGapAlert(t *testing.T) {
 	mustContain(t, errOut, "only partially verified", "judge repro stderr")
 	mustContain(t, errOut, "2.0.0 -> 2.0.1", "judge repro stderr")
 	mustContain(t, out, "verification-gap", "judge repro stdout")
-	mustContain(t, out, "0 alert(s) on record", "judge repro stdout")
-	mustContain(t, out, "was never raised", "judge repro stdout")
+	mustContain(t, out, "0 alert(s) currently on record", "judge repro stdout")
+	mustContain(t, out, "not currently recorded in the alert artifact", "judge repro stdout")
 	af := readAlerts(t, forgedDir)
 	if len(af.Alerts) != 1 || af.Alerts[0].Type != watch.AlertVerificationGap {
 		t.Fatalf("judge repro alerts.json = %+v, want exactly 1 verification-gap alert", af.Alerts)
@@ -1968,8 +1986,8 @@ func TestWatchVerificationGapAlert(t *testing.T) {
 	// only on stdout: a reader of alerts.json alone must be able
 	// to tell the forged case (nothing on record) from the
 	// honest case (the weakening was already raised).
-	if !strings.Contains(af.Alerts[0].Detail, "0 alert(s) on record") {
-		t.Errorf("judge repro alerts.json detail = %q, want it to state 0 alert(s) on record", af.Alerts[0].Detail)
+	if !strings.Contains(af.Alerts[0].Detail, "0 alert(s) currently on record") {
+		t.Errorf("judge repro alerts.json detail = %q, want it to state 0 alert(s) currently on record", af.Alerts[0].Detail)
 	}
 	// Persistent: a second run repeats the gap alert.
 	code, out, _ = capture(t, func() int {
@@ -1989,8 +2007,8 @@ func TestWatchVerificationGapAlert(t *testing.T) {
 	if len(af.Alerts) != 1 || af.Alerts[0].Type != watch.AlertVerificationGap {
 		t.Fatalf("second judge repro alerts.json = %+v, want exactly 1 verification-gap alert", af.Alerts)
 	}
-	if !strings.Contains(af.Alerts[0].Detail, "0 alert(s) on record") {
-		t.Errorf("second judge repro alerts.json detail = %q, want it to still state 0 alert(s) on record", af.Alerts[0].Detail)
+	if !strings.Contains(af.Alerts[0].Detail, "0 alert(s) currently on record") {
+		t.Errorf("second judge repro alerts.json detail = %q, want it to still state 0 alert(s) currently on record", af.Alerts[0].Detail)
 	}
 
 	// --- Honest counterpart: the weakening was already raised ---
@@ -2034,14 +2052,29 @@ func TestWatchVerificationGapAlert(t *testing.T) {
 	mustContain(t, out, "was already raised", "honest restore stdout")
 	mustContain(t, out, "no alerts in the verified step 2.0.1 -> 2.0.2", "honest restore stdout")
 	af = readAlerts(t, filepath.Dir(honestScan))
-	if len(af.Alerts) != 1 || af.Alerts[0].Type != watch.AlertVerificationGap {
-		t.Fatalf("honest restore alerts.json = %+v, want exactly 1 verification-gap alert", af.Alerts)
+	// m2 (judge r10): the ML-KEM alert was raised at 2.0.1 — inside
+	// the unchecked span [2.0.0, 2.0.1] — so it stands in the
+	// artifact while the gap stands, even though the weakening is
+	// restored at 2.0.2 and the version strictly advanced. The
+	// step it belongs to was never re-verified from signed
+	// material, so the suffix re-derivation cannot re-decide it;
+	// superseding it would make the gap text say it was never
+	// raised from the next run on. It clears with the gap on
+	// re-scan (the re-scan finds nothing live at 2.0.2). This is
+	// the same shape as the judge's HQC repro, with the weakening
+	// restored instead of still live — the preservation rule does
+	// not distinguish, and must not: the step is unverified either
+	// way. (The restore flow that must still supersede is the
+	// r11/r12 one in TestWatchAlertsDoNotOscillate, where the
+	// alert is recorded at 2.0.2 — outside the span.)
+	if len(af.Alerts) != 2 || af.Alerts[0].Type != watch.AlertStatusChange || af.Alerts[1].Type != watch.AlertVerificationGap {
+		t.Fatalf("honest restore alerts.json = %+v, want [status-change ML-KEM-768 @ 2.0.1, verification-gap @ 2.0.2]", af.Alerts)
 	}
 	// The artifact distinguishes the honest case from the
 	// forged one (see the judge-repro assertions above): the
 	// on-record statement is persisted in the detail.
-	if !strings.Contains(af.Alerts[0].Detail, "1 alert(s) on record") || !strings.Contains(af.Alerts[0].Detail, "status-change ML-KEM-768") {
-		t.Errorf("honest restore alerts.json detail = %q, want it to name the on-record status-change", af.Alerts[0].Detail)
+	if !strings.Contains(af.Alerts[1].Detail, "1 alert(s) on record") || !strings.Contains(af.Alerts[1].Detail, "status-change ML-KEM-768") {
+		t.Errorf("honest restore alerts.json detail = %q, want it to name the on-record status-change", af.Alerts[1].Detail)
 	}
 }
 
@@ -2126,8 +2159,8 @@ func TestWatchGapOnRecordRequiresCorroboration(t *testing.T) {
 	// The phantom must not be named as on record: the gap
 	// text must say nothing was raised for the unchecked step,
 	// even though the history claims otherwise.
-	mustContain(t, out, "0 alert(s) on record", "forged-entry stdout")
-	mustContain(t, out, "was never raised", "forged-entry stdout")
+	mustContain(t, out, "0 alert(s) currently on record", "forged-entry stdout")
+	mustContain(t, out, "not currently recorded in the alert artifact", "forged-entry stdout")
 	if strings.Contains(out, "status-change HQC-256") {
 		t.Errorf("forged-entry stdout names the phantom alert as on record: %s", out)
 	}
@@ -2135,8 +2168,8 @@ func TestWatchGapOnRecordRequiresCorroboration(t *testing.T) {
 	if len(af.Alerts) != 1 || af.Alerts[0].Type != watch.AlertVerificationGap {
 		t.Fatalf("forged-entry alerts.json = %+v, want exactly 1 verification-gap alert", af.Alerts)
 	}
-	if !strings.Contains(af.Alerts[0].Detail, "0 alert(s) on record") {
-		t.Errorf("forged-entry alerts.json detail = %q, want it to state 0 alert(s) on record", af.Alerts[0].Detail)
+	if !strings.Contains(af.Alerts[0].Detail, "0 alert(s) currently on record") {
+		t.Errorf("forged-entry alerts.json detail = %q, want it to state 0 alert(s) currently on record", af.Alerts[0].Detail)
 	}
 	if strings.Contains(af.Alerts[0].Detail, "HQC-256") {
 		t.Errorf("forged-entry alerts.json detail names the phantom alert: %q", af.Alerts[0].Detail)
@@ -2150,7 +2183,7 @@ func TestWatchGapOnRecordRequiresCorroboration(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("second forged-entry run exit = %d, want 1 (gap alert repeats): %s", code, out)
 	}
-	mustContain(t, out, "0 alert(s) on record", "second forged-entry stdout")
+	mustContain(t, out, "0 alert(s) currently on record", "second forged-entry stdout")
 	if strings.Contains(out, "status-change HQC-256") {
 		t.Errorf("second forged-entry stdout names the phantom alert as on record: %s", out)
 	}
@@ -3009,8 +3042,8 @@ func TestWatchAlertsDoNotOscillate(t *testing.T) {
 		if run == 1 {
 			// Run 1: the ML-KEM alert is being raised in the
 			// same run, so the history does not yet hold it.
-			if !strings.Contains(gap.Detail, "0 alert(s) on record") {
-				t.Errorf("run 1 gap detail = %q, want 0 alert(s) on record", gap.Detail)
+			if !strings.Contains(gap.Detail, "0 alert(s) currently on record") {
+				t.Errorf("run 1 gap detail = %q, want 0 alert(s) currently on record", gap.Detail)
 			}
 			continue
 		}
@@ -3026,6 +3059,269 @@ func TestWatchAlertsDoNotOscillate(t *testing.T) {
 	st := readWatchState(t, stateDir)
 	if len(st.AlertHistory) != 2 {
 		t.Errorf("history = %d entries, want 2 (no duplicates across the four runs)", len(st.AlertHistory))
+	}
+}
+
+func TestWatchPrefixStepAlertSurvivesVersionAdvance(t *testing.T) {
+	// m2 (judge r10): prefix-step alerts are superseded out of
+	// alerts.json on a strict version advance while their step
+	// remains unverified. The judge's HQC lab: HQC-256 genuinely
+	// raised at 2.0.1 (approved/high at 2.0.0, watch/medium at
+	// 2.0.1), then a 2.0.2 feed installed with the weakening
+	// still live (HQC watch/medium at 2.0.2). Before the fix,
+	// run 1 at 2.0.2 named the alert (still in the file at read
+	// time) and its write superseded it, so runs 2–3 said
+	// "0 alert(s) currently on record" while the history still
+	// held the genuine entry and the weakening was live. After
+	// the fix the status-change alert — recorded inside the
+	// unchecked span [2.0.0, 2.0.1] — stands in the artifact
+	// while the gap stands, the gap names it on every run, and
+	// both clear together on re-scan.
+	isolateHome(t)
+
+	yaml200 := downgradeEntry(t, bumpVersion(loadEmbeddedYAML(t), "2.0.0"), "HQC-256", "approved", "high")
+	yaml201h := withFeedManifest(t, bumpVersion(loadEmbeddedYAML(t), "2.0.1"), "2.0.1", "2026-12-03", "2.0.0", sha256HexOf(yaml200))
+	yaml202h := withFeedManifest(t, bumpVersion(loadEmbeddedYAML(t), "2.0.2"), "2.0.2", "2026-12-03", "2.0.1", sha256HexOf(yaml201h))
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyFile := writeKeyFile(t, pub)
+
+	// Baseline at 2.0.0: the scan is genuinely scored under
+	// yaml200, or the P2 binding refuses it.
+	scan200, _ := rescoreScanUnder(t, yaml200)
+	store := t.TempDir()
+	stateDir := t.TempDir()
+	installFeed(t, store, pub, priv, yaml200)
+	code, _, errOut := capture(t, func() int {
+		return runWatch([]string{"--scan", scan200, "--store", store, "--verify-key", keyFile, "--state", stateDir})
+	})
+	if code != 0 {
+		t.Fatalf("baseline exit = %d, want 0: %s", code, errOut)
+	}
+
+	// Watch at 2.0.1h: the weakening is raised for the verified
+	// 2.0.0 -> 2.0.1 step.
+	installFeed(t, store, pub, priv, yaml201h)
+	code, out, errOut := capture(t, func() int {
+		return runWatch([]string{"--scan", scan200, "--store", store, "--verify-key", keyFile, "--state", stateDir})
+	})
+	if code != 1 {
+		t.Fatalf("downgrade exit = %d, want 1 (alert): %s", code, errOut)
+	}
+	mustContain(t, out, "status-change", "downgrade stdout")
+	af := readAlerts(t, stateDir)
+	if len(af.Alerts) != 1 || af.Alerts[0].Type != watch.AlertStatusChange || af.Alerts[0].RegistryVersion != "2.0.1" {
+		t.Fatalf("downgrade alerts.json = %+v, want exactly 1 status-change @ 2.0.1", af.Alerts)
+	}
+	st := readWatchState(t, stateDir)
+	if len(st.AlertHistory) != 1 {
+		t.Fatalf("downgrade history = %d entries, want 1", len(st.AlertHistory))
+	}
+
+	// Watch at 2.0.2h, three runs: the weakening is still live,
+	// the 2.0.0 -> 2.0.1 prefix is unchecked, and the gap alert
+	// must name the HQC alert on every run — not just run 1.
+	installFeed(t, store, pub, priv, yaml202h)
+	for run := 1; run <= 3; run++ {
+		code, out, errOut := capture(t, func() int {
+			return runWatch([]string{"--scan", scan200, "--store", store, "--verify-key", keyFile, "--state", stateDir})
+		})
+		if code != 1 {
+			t.Fatalf("run %d exit = %d, want 1 (gap alert): %s %s", run, code, out, errOut)
+		}
+		af := readAlerts(t, stateDir)
+		if len(af.Alerts) != 2 {
+			t.Fatalf("run %d alerts.json = %d alerts, want 2 (status-change @ 2.0.1 + verification-gap @ 2.0.2)", run, len(af.Alerts))
+		}
+		var gap *watch.Alert
+		types := map[string]bool{}
+		for i := range af.Alerts {
+			types[af.Alerts[i].Type] = true
+			if af.Alerts[i].Type == watch.AlertVerificationGap {
+				gap = &af.Alerts[i]
+			}
+			if af.Alerts[i].Type == watch.AlertStatusChange && af.Alerts[i].RegistryVersion != "2.0.1" {
+				t.Errorf("run %d status-change recorded at %s, want 2.0.1 (the prefix step's end version)", run, af.Alerts[i].RegistryVersion)
+			}
+		}
+		if !types[watch.AlertStatusChange] || !types[watch.AlertVerificationGap] {
+			t.Fatalf("run %d alerts.json types = %v, want status-change + verification-gap", run, types)
+		}
+		if gap == nil {
+			t.Fatalf("run %d: no gap alert in alerts.json", run)
+		}
+		if !strings.Contains(gap.Detail, "1 alert(s) on record") || !strings.Contains(gap.Detail, "status-change HQC-256") {
+			t.Errorf("run %d gap detail = %q, want it to name the on-record status-change HQC-256", run, gap.Detail)
+		}
+		// The gap text must not claim nothing is on record: the
+		// weakening is live, it was raised, and it stands in
+		// the artifact.
+		if strings.Contains(gap.Detail, "0 alert(s) currently on record") {
+			t.Errorf("run %d gap detail = %q, want the live weakening named, not 0 on record", run, gap.Detail)
+		}
+	}
+	st = readWatchState(t, stateDir)
+	if len(st.AlertHistory) != 2 {
+		t.Errorf("history = %d entries, want 2 (status-change + gap, no duplicates across the three runs)", len(st.AlertHistory))
+	}
+
+	// Re-scan under the current registry: the transition is now
+	// fully verified, so the gap clears — and the prefix-step
+	// alert it preserved clears with it. A re-scan under 2.0.2h
+	// finds nothing live (HQC is watch/medium there, and the
+	// plan already accounts for it).
+	scan202, _ := rescoreScanUnder(t, yaml202h)
+	code, _, errOut = capture(t, func() int {
+		return runWatch([]string{"--scan", scan202, "--store", store, "--verify-key", keyFile, "--state", stateDir})
+	})
+	if code != 0 {
+		t.Fatalf("re-scan exit = %d, want 0: %s", code, errOut)
+	}
+	mustContain(t, errOut, "verification-gap alert for registry 2.0.2 cleared", "re-scan stderr")
+	af = readAlerts(t, stateDir)
+	if len(af.Alerts) != 0 {
+		t.Fatalf("re-scan alerts.json = %+v, want empty (gap and preserved prefix-step alert both cleared)", af.Alerts)
+	}
+
+	// Settled run: exit 0, no clearing note, no mismatch warning.
+	code, _, errOut = capture(t, func() int {
+		return runWatch([]string{"--scan", scan202, "--store", store, "--verify-key", keyFile, "--state", stateDir})
+	})
+	if code != 0 {
+		t.Fatalf("settled exit = %d, want 0: %s", code, errOut)
+	}
+	if strings.Contains(errOut, "cleared") || strings.Contains(errOut, "does not hold it") || strings.Contains(errOut, "re-raising") {
+		t.Errorf("settled stderr = %q, want no clearing note or re-raise warning", errOut)
+	}
+}
+
+func TestWatchRestoredAlertNotResurrected(t *testing.T) {
+	// m2 guard (judge r10): the prefix-span preservation must not
+	// resurrect an alert the version advance legitimately
+	// superseded. This is the r11/r12 restore flow: the ML-KEM
+	// alert was re-derived at the ACTIVE version (2.0.2) —
+	// outside the unchecked span [2.0.0, 2.0.1] — so the restore
+	// at 2.0.3 supersedes it as before. Run 3 at 2.0.3 still
+	// names it (the alert is in the file at read time); run 4
+	// must say "0 alert(s) currently on record" while the
+	// history still holds the genuinely-raised entry. The gap
+	// still fires (exit 1) on every run; the weakening is
+	// restored, so no live risk is hidden — a re-scan under
+	// 2.0.3 finds nothing.
+	isolateHome(t)
+
+	yaml201m := downgradeEntry(t, bumpVersion(loadEmbeddedYAML(t), "2.0.1"), "ML-KEM-768", "watch", "medium")
+	yaml202e := withFeedManifest(t, bumpVersion(yaml201m, "2.0.2"), "2.0.2", "2026-12-03", "2.0.1", sha256HexOf(yaml201m))
+	yaml203g := withFeedManifest(t, bumpVersion(loadEmbeddedYAML(t), "2.0.3"), "2.0.3", "2026-12-03", "2.0.1", sha256HexOf(yaml201m))
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyFile := writeKeyFile(t, pub)
+
+	// Baseline state at 2.0.1 with the 2.0.1m bytes as the
+	// recorded registry (explicit --registry, like the judge's
+	// STm). The baseline scan is genuinely scored under
+	// 2.0.1m, or the P2 binding refuses it.
+	scan201, _ := rescoreScanUnder(t, yaml201m)
+	reg201mPath := filepath.Join(t.TempDir(), "reg-2.0.1m.yaml")
+	writeFile(t, reg201mPath, yaml201m)
+	stateDir := t.TempDir()
+	code, _, errOut := capture(t, func() int {
+		return runWatch([]string{"--scan", scan201, "--registry", reg201mPath, "--state", stateDir})
+	})
+	if code != 0 {
+		t.Fatalf("baseline exit = %d, want 0: %s", code, errOut)
+	}
+
+	store := t.TempDir()
+	installFeed(t, store, pub, priv, yaml201m)
+	installFeed(t, store, pub, priv, yaml202e)
+
+	scan200, _ := seedWatchScanAtVersion(t, "2.0.0")
+	for run := 1; run <= 2; run++ {
+		code, out, errOut := capture(t, func() int {
+			return runWatch([]string{"--scan", scan200, "--store", store, "--verify-key", keyFile, "--state", stateDir})
+		})
+		if code != 1 {
+			t.Fatalf("run %d exit = %d, want 1 (alerts): %s %s", run, code, out, errOut)
+		}
+		af := readAlerts(t, stateDir)
+		if len(af.Alerts) != 2 {
+			t.Fatalf("run %d alerts.json = %d alerts, want 2 (status-change @ 2.0.2 + verification-gap @ 2.0.2)", run, len(af.Alerts))
+		}
+		var gap *watch.Alert
+		for i := range af.Alerts {
+			if af.Alerts[i].Type == watch.AlertVerificationGap {
+				gap = &af.Alerts[i]
+			}
+		}
+		if gap == nil {
+			t.Fatalf("run %d: no gap alert in alerts.json", run)
+		}
+		if run == 1 {
+			if !strings.Contains(gap.Detail, "0 alert(s) currently on record") {
+				t.Errorf("run 1 gap detail = %q, want 0 alert(s) currently on record", gap.Detail)
+			}
+			continue
+		}
+		if !strings.Contains(gap.Detail, "1 alert(s) on record") || !strings.Contains(gap.Detail, "status-change ML-KEM-768") {
+			t.Errorf("run 2 gap detail = %q, want it to name the on-record status-change ML-KEM-768", gap.Detail)
+		}
+	}
+
+	// Restore at 2.0.3: ML-KEM-768 approved/high again. The feed
+	// skips 2.0.2 (manifest chained to 2.0.1), so it installs
+	// with the loud chain gap — exactly the reviewer's restore
+	// flow.
+	installFeedGap(t, store, pub, priv, yaml203g)
+	code, out, errOut := capture(t, func() int {
+		return runWatch([]string{"--scan", scan200, "--store", store, "--verify-key", keyFile, "--state", stateDir})
+	})
+	if code != 1 {
+		t.Fatalf("run 3 exit = %d, want 1 (gap alert): %s %s", code, out, errOut)
+	}
+	mustContain(t, out, "verification-gap", "run 3 stdout")
+	af := readAlerts(t, stateDir)
+	if len(af.Alerts) != 1 || af.Alerts[0].Type != watch.AlertVerificationGap || af.Alerts[0].RegistryVersion != "2.0.3" {
+		t.Fatalf("run 3 alerts.json = %+v, want exactly 1 verification-gap @ 2.0.3 (the ML-KEM alert superseded — outside the span)", af.Alerts)
+	}
+	// Run 3 still names the ML-KEM alert: it was in the file at
+	// read time, so the on-record lookup corroborates it.
+	if !strings.Contains(af.Alerts[0].Detail, "1 alert(s) on record") || !strings.Contains(af.Alerts[0].Detail, "status-change ML-KEM-768") {
+		t.Errorf("run 3 gap detail = %q, want it to name the on-record status-change ML-KEM-768", af.Alerts[0].Detail)
+	}
+
+	// Run 4: the ML-KEM alert no longer stands in the artifact,
+	// so the gap truthfully says 0 currently on record — the
+	// fix must not resurrect it. The history still holds the
+	// genuinely-raised entry; the gap still fires.
+	code, out, errOut = capture(t, func() int {
+		return runWatch([]string{"--scan", scan200, "--store", store, "--verify-key", keyFile, "--state", stateDir})
+	})
+	if code != 1 {
+		t.Fatalf("run 4 exit = %d, want 1 (gap alert): %s %s", code, out, errOut)
+	}
+	af = readAlerts(t, stateDir)
+	if len(af.Alerts) != 1 || af.Alerts[0].Type != watch.AlertVerificationGap {
+		t.Fatalf("run 4 alerts.json = %+v, want exactly 1 verification-gap alert", af.Alerts)
+	}
+	if !strings.Contains(af.Alerts[0].Detail, "0 alert(s) currently on record") {
+		t.Errorf("run 4 gap detail = %q, want 0 alert(s) currently on record", af.Alerts[0].Detail)
+	}
+	st := readWatchState(t, stateDir)
+	found := false
+	for _, h := range st.AlertHistory {
+		if h.AlertType == watch.AlertStatusChange && h.RegistryVersion == "2.0.2" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("history = %+v, want it to still hold the genuinely-raised status-change @ 2.0.2", st.AlertHistory)
 	}
 }
 
@@ -3187,7 +3483,7 @@ func TestWatchCrossCheckScanAheadGap(t *testing.T) {
 	}
 	mustContain(t, out, "verification-gap", "forged-prefix stdout")
 	mustContain(t, out, "2.0.0 -> 2.0.1", "forged-prefix stdout")
-	mustContain(t, out, "0 alert(s) on record", "forged-prefix stdout")
+	mustContain(t, out, "0 alert(s) currently on record", "forged-prefix stdout")
 	af := readAlerts(t, stateDir)
 	if len(af.Alerts) != 1 || af.Alerts[0].Type != watch.AlertVerificationGap {
 		t.Fatalf("forged-prefix alerts.json = %+v, want exactly 1 verification-gap alert", af.Alerts)

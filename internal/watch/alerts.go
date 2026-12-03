@@ -17,7 +17,9 @@ import (
 // overwritten whenever a run advances the recorded version or raises
 // alerts — including with an empty list when a new version raised
 // nothing, so a stale alert set can never linger past a version
-// bump. A pure no-op re-run against the same version (same semantic
+// bump — except alerts inside a preserved span (see WriteAlerts),
+// which stand while the verification gap covering their step
+// stands. A pure no-op re-run against the same version (same semantic
 // hash, no new alerts) leaves it untouched: it already describes
 // that version's alerts. When a run derives new alerts while prior
 // alerts stand for a version the checked registry did not strictly
@@ -29,6 +31,24 @@ type AlertsFile struct {
 	RegistryVersion string  `json:"registry_version"`
 	FeedDate        string  `json:"feed_date"`
 	Alerts          []Alert `json:"alerts"`
+}
+
+// PreserveSpan is an inclusive registry-version span [From, To]
+// whose alerts survive a strict version advance in WriteAlerts.
+// A prior alert recorded inside the span is a prefix-step alert:
+// the run that raised the verification-gap alert could not
+// re-verify its step from signed material, so the suffix
+// re-derivation cannot re-decide it — superseding it would drop
+// a live weakening from the artifact on the advancing run and
+// make the gap text say 0 currently on record from the next run
+// on (m2, judge r10). Alerts outside the span supersede as
+// before: a restored weakening's alert is recorded outside its
+// step's span, so it still clears on the advance. A span with an
+// empty To preserves nothing; a span with an empty From (an
+// unversioned scan's unchecked step is "the step before To")
+// preserves everything at or below To.
+type PreserveSpan struct {
+	From, To string
 }
 
 // WriteAlerts writes alerts.json and alerts.md into the state
@@ -56,8 +76,21 @@ type AlertsFile struct {
 // history in watch-state.json keeps the full record either way; this
 // rule protects the artifact CI uploads. The only ways an alert
 // leaves the file are a strict version advance (the prior alerts
-// are superseded) or the re-scan clearing of verification-gap alerts
+// are superseded, except those inside preserve — see below) or the
+// re-scan clearing of verification-gap alerts
 // (ClearVerificationGapAlerts).
+//
+// Span preservation (m2, judge r10): when preserve is non-nil and
+// the run strictly advances the version, prior alerts recorded
+// inside the span are merged in instead of being superseded (a new
+// alert replaces the prior entry with the same dedup key, as in the
+// union merge). The span is the unchecked prefix of a
+// verification-gap alert: its alerts' step was never re-verified,
+// so no later run's suffix re-derivation can re-decide them, and
+// dropping them would silently un-raise a live weakening. The
+// preserved alerts stand in the artifact while the gap stands,
+// and clear with it when the gap clears on re-scan (see
+// ClearVerificationGapAlerts).
 //
 // Corruption (m1): an existing alerts.json that cannot be parsed
 // warns loudly and is never silently rewritten — the warning names
@@ -65,7 +98,7 @@ type AlertsFile struct {
 // gets written. Warnings go to warn — the caller's stderr writer,
 // so they are captured by the command's output handling rather than
 // bypassing it; a nil warn falls back to os.Stderr.
-func WriteAlerts(dir, registryVersion, feedDate string, alerts []Alert, warn io.Writer) error {
+func WriteAlerts(dir, registryVersion, feedDate string, alerts []Alert, preserve *PreserveSpan, warn io.Writer) error {
 	if warn == nil {
 		warn = os.Stderr
 	}
@@ -78,8 +111,14 @@ func WriteAlerts(dir, registryVersion, feedDate string, alerts []Alert, warn io.
 	if existing, err := readAlertsFile(dir); err == nil && len(existing.Alerts) > 0 {
 		if registry.CompareVersions(registryVersion, existing.RegistryVersion) > 0 {
 			// Strict version advance: the prior alerts are
-			// superseded -- fall through and write only the new
-			// set (possibly empty).
+			// superseded -- except alerts recorded inside the
+			// preserved span (m2, judge r10), which stand
+			// while the verification gap covering their step
+			// stands. Fall through and write the (possibly
+			// merged) set.
+			if preserve != nil {
+				alerts = mergeAlerts(alerts, inSpan(existing.Alerts, preserve))
+			}
 		} else if len(alerts) == 0 {
 			fmt.Fprintf(warn, "pqc watch: WARNING: preserving %d prior alert(s) in alerts.json (registry %s) instead of clearing them — the checked registry %s did not strictly advance past them\n", len(existing.Alerts), existing.RegistryVersion, registryVersion)
 			return nil
@@ -137,6 +176,21 @@ func mergeAlerts(newAlerts, prior []Alert) []Alert {
 	return merged
 }
 
+// inSpan returns the alerts whose registry version lies in the
+// inclusive span [span.From, span.To]. A span with an empty To
+// preserves nothing (no version sorts at or below ""); a span
+// with an empty From preserves everything at or below To.
+func inSpan(alerts []Alert, span *PreserveSpan) []Alert {
+	var kept []Alert
+	for _, a := range alerts {
+		if registry.CompareVersions(a.RegistryVersion, span.From) >= 0 &&
+			registry.CompareVersions(a.RegistryVersion, span.To) <= 0 {
+			kept = append(kept, a)
+		}
+	}
+	return kept
+}
+
 // ClearVerificationGapAlerts removes verification-gap alerts from
 // alerts.json and alerts.md in dir, rewriting both files with the
 // remaining alerts (possibly empty). It reports whether anything
@@ -153,7 +207,20 @@ func mergeAlerts(newAlerts, prior []Alert) []Alert {
 // not linger as a stale record. This is the only path that
 // rewrites alerts.json without a version advance; the M4
 // preservation rule still applies to every other alert type, and
-// this helper removes gap alerts only, never anything else.
+// this helper removes gap alerts only, never anything else —
+// except the prefix-step alerts preserved while the gap stood
+// (see below).
+//
+// Lifecycle (m2, judge r10): when a gap alert is removed, alerts
+// recorded for a version strictly older than the given version
+// are removed with it. Those are the prefix-step alerts
+// WriteAlerts preserved across the version advance while the gap
+// stood: the re-scan re-established the baseline at the current
+// version, so the alert set for the recorded version holds only
+// alerts for that version. Alerts at the current version stand
+// (the probe-F material alerts, raised for the version the file
+// records). The stale drop is gated on a gap actually being
+// removed: a settled run with no gap alert rewrites nothing.
 func ClearVerificationGapAlerts(dir, registryVersion, feedDate string) (bool, error) {
 	af, err := readAlertsFile(dir)
 	if err != nil {
@@ -174,6 +241,17 @@ func ClearVerificationGapAlerts(dir, registryVersion, feedDate string) (bool, er
 	if removed == 0 {
 		return false, nil
 	}
+	// A gap was removed: the prefix-step alerts that stood only
+	// while it stood resolve with it. Alerts recorded at the
+	// current version are untouched.
+	final := make([]Alert, 0, len(kept))
+	for _, a := range kept {
+		if registry.CompareVersions(a.RegistryVersion, registryVersion) < 0 {
+			continue
+		}
+		final = append(final, a)
+	}
+	kept = final
 	data, err := json.MarshalIndent(AlertsFile{
 		RegistryVersion: registryVersion,
 		FeedDate:        feedDate,
