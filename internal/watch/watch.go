@@ -90,6 +90,15 @@ type Alert struct {
 	PlanMoves          []PlanMove  `json:"plan_moves,omitempty"`
 	Source             string      `json:"source"`
 	Date               string      `json:"date"`
+	// Detail is the decided change's one-line description (e.g.
+	// "confidence high -> medium; status approved -> watch"),
+	// set by DecideAlerts from the RegistryChange that produced
+	// the alert. It is not serialized (json:"-"): it is a
+	// rendering aid for stdout, so a re-raised alert prints its
+	// real description even when the diff being printed is a
+	// different, empty one (m2, review r6). Agility-drop alerts
+	// leave it empty — their detail is the agility numbers.
+	Detail string `json:"-"`
 }
 
 // NewAlert builds an alert, refusing (with an error) any alert that
@@ -592,6 +601,11 @@ func DecideAlerts(in DecideInput) ([]Alert, error) {
 		if err != nil {
 			return nil, err
 		}
+		// Carry the decided change's description (m2): the
+		// family alert's stdout line is rendered from the
+		// family branch, but a re-raised copy must still
+		// describe the move that produced it.
+		a.Detail = prov.Detail()
 		alerts = append(alerts, a)
 		for _, id := range ev.moved {
 			subsumed[id] = true
@@ -683,6 +697,12 @@ func DecideAlerts(in DecideInput) ([]Alert, error) {
 		if err != nil {
 			return nil, err
 		}
+		// Carry the decided change's description (m2): alertLine
+		// renders the description from the diff being printed,
+		// which is empty for a re-raised alert — so the alert
+		// itself carries the description of the move that
+		// produced it, and alertLine falls back to it.
+		a.Detail = c.Detail()
 		alerts = append(alerts, a)
 	}
 

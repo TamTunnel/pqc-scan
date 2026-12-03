@@ -19,6 +19,7 @@
 package registry
 
 import (
+	"fmt"
 	"sort"
 	"strings"
 
@@ -48,6 +49,25 @@ type RegistryChange struct {
 	Confidence       string        `json:"confidence,omitempty"`
 	ConfidenceSource string        `json:"confidence_source,omitempty"`
 	ConfidenceDate   string        `json:"confidence_date,omitempty"`
+}
+
+// Detail renders the change's field moves as one line, e.g.
+// "confidence high -> medium; status approved -> watch" (an added
+// or removed algorithm renders as "added <id>" / "removed <id>").
+// It is the single rendering shared by alertLine (which renders
+// the deciding diff's moves) and DecideAlerts (which carries it on
+// the alert), so a re-raised alert prints its real description
+// even when the diff being printed is a different, empty one
+// (m2, review r6) — the two can never drift apart.
+func (c RegistryChange) Detail() string {
+	var moves []string
+	for _, fc := range c.Changes {
+		moves = append(moves, fmt.Sprintf("%s %s -> %s", fc.Field, fc.Old, fc.New))
+	}
+	if c.Kind == "added" || c.Kind == "removed" {
+		moves = append(moves, fmt.Sprintf("%s %s", c.Kind, c.Algorithm))
+	}
+	return strings.Join(moves, "; ")
 }
 
 // Diff returns the semantic diff of old vs new, sorted by algorithm
