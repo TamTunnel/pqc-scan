@@ -11,18 +11,19 @@
 //
 // Registry resolution: explicit --registry wins; else the store's
 // active registry (default $HOME/.pqc), loaded through
-// registry.LoadStore so a store whose registry hash does not match
-// feed-state.json is refused loudly, never silently used; else the
-// embedded registry. A --verify-key file (base64 public key, same
-// form as registry.pub) overrides the embedded maintainer key for
-// the fingerprint check against the store's recorded
-// key_fingerprint — a mismatch is a loud error (possible silent key
-// swap), exit 1.
+// registry.LoadStore, which re-verifies the store at load time —
+// signature, key-fingerprint binding, recorded public key, hash
+// chain — against the verifying key (--verify-key, else the embedded
+// maintainer key), before the registry is used for anything; else
+// the embedded registry. A store whose registry was tampered with
+// or rolled back is refused loudly, never silently used.
 //
 // Exit codes: 1 when an alert was raised, 0 when checked and
 // nothing material moved, 1 on error, 2 on bad flags. The "no
 // alerts" output always prints the registry version and date
-// checked — never a bare "OK" (W-15).
+// checked — never a bare "OK" (W-15) — plus the agility numbers
+// (m2), so a sub-threshold move is visible even when it does not
+// alert.
 //
 // Wired into main.go's switch (case "watch"). runWatch receives
 // args[1:] of the top-level command, i.e. everything after "watch".
@@ -112,27 +113,22 @@ func runWatch(args []string) int {
 			}
 		}
 		if storeDir != "" && storeHasFiles(storeDir) {
-			activeReg, feedState, err = registry.LoadStore(storeDir)
-			if err != nil {
-				// The brief's exact loud error, with the detail
-				// appended: never silent use of an inconsistent store.
-				fmt.Fprintf(stderr, "pqc watch: feed store inconsistent, re-run pqc registry update: %v\n", err)
-				return 1
-			}
-			// The key that would verify this feed: --verify-key, else
-			// the embedded maintainer key. A fingerprint mismatch
-			// against the store's recorded key is a possible silent
-			// key swap: loud error, exit 1.
+			// The key that verifies this feed: --verify-key, else
+			// the embedded maintainer key. LoadStore re-verifies
+			// the store against it — signature, key-fingerprint
+			// binding, recorded public key, hash chain — before
+			// the registry is used for anything.
 			key, kerr := resolveVerifyKey(*verifyKeyFile)
 			if kerr != nil {
 				fmt.Fprintf(stderr, "pqc watch: %v\n", kerr)
 				return 1
 			}
-			if feedState.KeyFingerprint != "" {
-				if fp := registry.KeyFingerprint(ed25519.PublicKey(key)); fp != feedState.KeyFingerprint {
-					fmt.Fprintf(stderr, "pqc watch: feed store key fingerprint mismatch (possible silent key swap): the verifying key (fingerprint %s) does not match the key_fingerprint recorded in the store (%s) — refusing to use the store\n", fp, feedState.KeyFingerprint)
-					return 1
-				}
+			activeReg, feedState, err = registry.LoadStore(storeDir, ed25519.PublicKey(key))
+			if err != nil {
+				// The brief's exact loud error, with the detail
+				// appended: never silent use of an inconsistent store.
+				fmt.Fprintf(stderr, "pqc watch: feed store inconsistent, re-run pqc registry update: %v\n", err)
+				return 1
 			}
 			activeBytes, err = os.ReadFile(filepath.Join(storeDir, "registry.yaml"))
 			if err != nil {
@@ -195,6 +191,22 @@ func runWatch(args []string) int {
 	state, stateStatus, err := watch.LoadState(stateDir)
 	stateDamaged := stateStatus != watch.StateOK
 
+	// Load-time rollback protection (M2): a store older than the
+	// version watch last applied is refused, loudly — a whole-store
+	// restore must not silently undo an alerted registry. The
+	// anchor is watch-state.json, which survives a store restore.
+	// No usable state means no anchor: the run re-checks from the
+	// stored scan's registry version instead (and may re-alert).
+	// The explicit --registry path has no store and no anchor, so
+	// it is not refused — but it cannot clear alerts either (M4:
+	// WriteAlerts never empties a non-empty alert set except on a
+	// strict version advance).
+	if state != nil && state.RegistryVersion != "" && feedState != nil &&
+		registry.CompareVersions(feedState.Version, state.RegistryVersion) < 0 {
+		fmt.Fprintf(stderr, "pqc watch: refusing to use feed store registry %s: it is older than the registry version watch last applied (%s) — a rolled-back store; re-run `pqc registry update`, or delete the state directory %s to re-establish a baseline\n", feedState.Version, state.RegistryVersion, stateDir)
+		return 1
+	}
+
 	// Resolve the old registry: last-registry.yaml first (the copy
 	// the last watch run used), else the embedded registry — but only
 	// when its version matches the last recorded version (a
@@ -217,7 +229,7 @@ func runWatch(args []string) int {
 			AgilityComponents: watch.ComponentsOf(stored.Agility),
 			AlertHistory:      []watch.AlertHistoryEntry{},
 		}
-		if err := writeAlertsPreserving(stateDir, activeReg.Version, feedDate, nil, stateDamaged); err != nil {
+		if err := watch.WriteAlerts(stateDir, activeReg.Version, feedDate, nil, stderr); err != nil {
 			fmt.Fprintf(stderr, "pqc watch: %v\n", err)
 			return 1
 		}
@@ -225,7 +237,7 @@ func runWatch(args []string) int {
 			fmt.Fprintf(stderr, "pqc watch: %v\n", err)
 			return 1
 		}
-		fmt.Fprintf(stdout, "pqc watch: baseline established for registry %s (feed date %s): no prior state to compare\n", activeReg.Version, feedDate)
+		fmt.Fprintf(stdout, "pqc watch: baseline established for registry %s (feed date %s): no prior state to compare; %s\n", activeReg.Version, feedDate, fmtAgility(stored.Agility))
 		return 0
 	}
 
@@ -299,18 +311,22 @@ func runWatch(args []string) int {
 	// A reformatted registry with identical semantics produces no
 	// alert and no state change (W-5): same version, same semantic
 	// hash, no new alerts, no new feed error — skip every write.
+	// The one exception is a corrupt alerts.json (m1): the no-op
+	// path writes nothing, so it warns loudly instead of leaving
+	// a silently emptied alert file behind.
 	if stateStatus == watch.StateOK && len(newAlerts) == 0 &&
 		state.RegistryVersion == activeReg.Version &&
 		state.FeedHash == watch.SemanticHash(activeReg.Model()) &&
 		(feedState == nil || feedState.LastError == state.LastFeedError) {
-		fmt.Fprintf(stdout, "pqc watch: checked registry %s (feed date %s): no alerts\n", activeReg.Version, feedDate)
+		warnUnreadableAlerts(stateDir)
+		fmt.Fprintf(stdout, "pqc watch: checked registry %s (feed date %s): no alerts; %s (unchanged)\n", activeReg.Version, feedDate, fmtAgility(stateAgility(state)))
 		return 0
 	}
 
 	// Write everything before printing: a write failure exits 1
 	// without claiming alerts on stdout, and the next run re-derives
 	// the same alerts (state was not advanced).
-	if err := writeAlertsPreserving(stateDir, activeReg.Version, feedDate, newAlerts, stateDamaged); err != nil {
+	if err := watch.WriteAlerts(stateDir, activeReg.Version, feedDate, newAlerts, stderr); err != nil {
 		fmt.Fprintf(stderr, "pqc watch: %v\n", err)
 		return 1
 	}
@@ -355,8 +371,53 @@ func runWatch(args []string) int {
 		fmt.Fprintf(stdout, "pqc watch: checked registry %s (feed date %s): %d alert(s) — see alerts.json in %s\n", activeReg.Version, feedDate, len(newAlerts), stateDir)
 		return 1
 	}
-	fmt.Fprintf(stdout, "pqc watch: checked registry %s (feed date %s): no alerts\n", activeReg.Version, feedDate)
+	fmt.Fprintf(stdout, "pqc watch: checked registry %s (feed date %s): no alerts; agility %d -> %d; %s\n", activeReg.Version, feedDate, oldRescored.Agility.Total, newRescored.Agility.Total, fmtAgility(newRescored.Agility))
 	return 0
+}
+
+// fmtAgility renders an agility score with its five components, so
+// a sub-threshold move is visible in the no-alert output (m2): a
+// drop below the advisory threshold raises no alert, but the numbers
+// must still be printed — otherwise the move is invisible. A
+// sub-threshold drop is reachable through the public commands: a
+// scan with no quantum-vulnerable findings is not capped at 40, so
+// a single swap-cost change moves the total by a few points (e.g.
+// agility 30 -> 28 on a 6-finding sound-only inventory).
+func fmtAgility(a model.AgilityScore) string {
+	return fmt.Sprintf("agility %d (family %d, hybrid %d, fallback %d, swap %d, vendor %d)",
+		a.Total, a.FamilyConcentration, a.HybridCoverage, a.FallbackPresence, a.SwapPath, a.VendorHSMLock)
+}
+
+// stateAgility rebuilds the agility score a previous watch run
+// recorded, for the no-op path (which does not re-score): the
+// recorded total and components are under the same registry
+// semantics as the active registry, so they are the current numbers.
+func stateAgility(st *watch.WatchState) model.AgilityScore {
+	return model.AgilityScore{
+		Total:               st.AgilityTotal,
+		FamilyConcentration: st.AgilityComponents.FamilyConcentration,
+		HybridCoverage:      st.AgilityComponents.HybridCoverage,
+		FallbackPresence:    st.AgilityComponents.FallbackPresence,
+		SwapPath:            st.AgilityComponents.SwapPath,
+		VendorHSMLock:       st.AgilityComponents.VendorHSMLock,
+	}
+}
+
+// warnUnreadableAlerts warns loudly when alerts.json exists but
+// cannot be parsed (m1): the file must never be silently treated
+// as an empty alert set. It does not rewrite the file — the alert
+// history in watch-state.json remains the durable record of prior
+// alerts.
+func warnUnreadableAlerts(stateDir string) {
+	path := filepath.Join(stateDir, watch.AlertsJSONFileName)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return // no file: nothing to warn about
+	}
+	var af watch.AlertsFile
+	if err := json.Unmarshal(data, &af); err != nil {
+		fmt.Fprintf(stderr, "pqc watch: WARNING: alerts.json in %s is unreadable (%v) — its prior contents could not be verified; the alert history in watch-state.json is the record of prior alerts\n", stateDir, err)
+	}
 }
 
 // loadStoredScan loads a saved scan.json, refusing a CycloneDX CBOM,
@@ -454,37 +515,6 @@ func resolveWatchOldRegistry(stateDir string, state *watch.WatchState, stored mo
 		return embedded, false, nil
 	}
 	return nil, false, fmt.Errorf("no prior registry state to compare against: the stored scan was scored under registry %s but no last-registry.yaml exists in %s and the embedded registry is %s — re-run pqc watch with --registry pointing at the registry the scan was scored under to establish a baseline", stored.RegistryVersion, stateDir, embedded.Version)
-}
-
-// writeAlertsPreserving writes the new alert set — except that a run
-// whose state was missing or corrupt never clears the alert record:
-// when it derived no new alerts, the existing alerts.json (if it
-// parses and holds alerts) is the only surviving record of prior
-// alerts, so it is left in place and the run warns, instead of
-// being overwritten with an empty set (B1). A damaged-state run
-// that derived alerts writes them normally, and a run with usable
-// state writes normally in all cases.
-func writeAlertsPreserving(stateDir, registryVersion, feedDate string, alerts []watch.Alert, stateDamaged bool) error {
-	if stateDamaged && len(alerts) == 0 {
-		if existing, err := readAlertsFile(stateDir); err == nil && len(existing.Alerts) > 0 {
-			fmt.Fprintf(stderr, "pqc watch: WARNING: watch state was missing or corrupt; preserving %d prior alert(s) in alerts.json instead of clearing them\n", len(existing.Alerts))
-			return nil
-		}
-	}
-	return watch.WriteAlerts(stateDir, registryVersion, feedDate, alerts)
-}
-
-// readAlertsFile reads and parses alerts.json from the state directory.
-func readAlertsFile(stateDir string) (watch.AlertsFile, error) {
-	var af watch.AlertsFile
-	data, err := os.ReadFile(filepath.Join(stateDir, watch.AlertsJSONFileName))
-	if err != nil {
-		return af, err
-	}
-	if err := json.Unmarshal(data, &af); err != nil {
-		return af, fmt.Errorf("alerts.json is not valid JSON: %w", err)
-	}
-	return af, nil
 }
 
 // writeWatchStateAndRegistry persists the new state and the

@@ -3,10 +3,13 @@ package watch
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/tamtunnel/pqc-scan/internal/registry"
 )
 
 // AlertsFile is the machine-readable alert file (alerts.json): the
@@ -27,12 +30,41 @@ type AlertsFile struct {
 // directory, carrying the current alert set (possibly empty). It
 // never writes key material: alerts carry provenance (version,
 // source, dates), never keys.
-func WriteAlerts(dir, registryVersion, feedDate string, alerts []Alert) error {
+//
+// Preservation (M4): a non-empty alerts.json is never overwritten
+// with an empty set unless the registry version strictly advanced
+// past the version the existing file records. A run that derives no
+// new alerts — because the registry moved backward, because its
+// content was swapped under the same version, or because an
+// explicit --registry points at an older registry — preserves the
+// prior alerts and warns loudly, instead of clearing the alert
+// record. The alert history in watch-state.json keeps the full
+// record either way; this rule protects the artifact CI uploads.
+//
+// Corruption (m1): an existing alerts.json that cannot be parsed
+// warns loudly and is never silently rewritten — the warning names
+// the file, and the new set (freshly derived by the caller) is what
+// gets written. Warnings go to warn — the caller's stderr writer,
+// so they are captured by the command's output handling rather than
+// bypassing it; a nil warn falls back to os.Stderr.
+func WriteAlerts(dir, registryVersion, feedDate string, alerts []Alert, warn io.Writer) error {
+	if warn == nil {
+		warn = os.Stderr
+	}
 	if alerts == nil {
 		alerts = []Alert{}
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("create state dir: %w", err)
+	}
+	if existing, err := readAlertsFile(dir); err == nil && len(existing.Alerts) > 0 {
+		if len(alerts) == 0 && existing.RegistryVersion != "" &&
+			registry.CompareVersions(registryVersion, existing.RegistryVersion) <= 0 {
+			fmt.Fprintf(warn, "pqc watch: WARNING: preserving %d prior alert(s) in alerts.json (registry %s) instead of clearing them — the checked registry %s did not strictly advance past them\n", len(existing.Alerts), existing.RegistryVersion, registryVersion)
+			return nil
+		}
+	} else if err != nil && !os.IsNotExist(err) {
+		fmt.Fprintf(warn, "pqc watch: WARNING: alerts.json in %s is unreadable (%v) — its prior contents could not be verified; writing the freshly derived alert set\n", dir, err)
 	}
 	data, err := json.MarshalIndent(AlertsFile{
 		RegistryVersion: registryVersion,
@@ -49,6 +81,21 @@ func WriteAlerts(dir, registryVersion, feedDate string, alerts []Alert) error {
 		return fmt.Errorf("write alerts.md: %w", err)
 	}
 	return nil
+}
+
+// readAlertsFile reads and parses alerts.json from the state
+// directory. os.IsNotExist is returned as-is so callers can tell
+// "no file yet" from "file present but corrupt".
+func readAlertsFile(dir string) (AlertsFile, error) {
+	var af AlertsFile
+	data, err := os.ReadFile(filepath.Join(dir, AlertsJSONFileName))
+	if err != nil {
+		return af, err
+	}
+	if err := json.Unmarshal(data, &af); err != nil {
+		return af, fmt.Errorf("alerts.json is not valid JSON: %w", err)
+	}
+	return af, nil
 }
 
 // RenderAlertsMarkdown renders the human-readable alert file.

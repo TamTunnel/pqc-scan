@@ -548,10 +548,11 @@ func TestRescoreStoreRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	storeDir := writeStore(t, string(yaml), "", "2026-12-03", "")
+	storeDir, pub, _ := writeStore(t, string(yaml))
+	keyFile := writeKeyFile(t, pub)
 	outDir := filepath.Join(dir, "out")
 	code, out, errOut := capture(t, func() int {
-		return runRescore([]string{"--scan", scanPath, "--store", storeDir, "--out", outDir})
+		return runRescore([]string{"--scan", scanPath, "--store", storeDir, "--verify-key", keyFile, "--out", outDir})
 	})
 	if code != 0 {
 		t.Fatalf("rescore --store exit = %d: %s %s", code, out, errOut)
@@ -601,12 +602,13 @@ func TestRescoreTamperedStoreRegistryRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	storeDir := writeStore(t, string(yaml), "", "2026-12-03", "")
+	storeDir, pub, _ := writeStore(t, string(yaml))
+	keyFile := writeKeyFile(t, pub)
 
 	// Sanity: the untampered store rescores fine.
 	outDir := filepath.Join(dir, "out-good")
 	code, _, errOut := capture(t, func() int {
-		return runRescore([]string{"--scan", scanPath, "--store", storeDir, "--out", outDir})
+		return runRescore([]string{"--scan", scanPath, "--store", storeDir, "--verify-key", keyFile, "--out", outDir})
 	})
 	if code != 0 {
 		t.Fatalf("rescore against the good store exit = %d: %s", code, errOut)
@@ -621,7 +623,7 @@ func TestRescoreTamperedStoreRegistryRefused(t *testing.T) {
 
 	outDir2 := filepath.Join(dir, "out-tampered")
 	code, _, errOut = capture(t, func() int {
-		return runRescore([]string{"--scan", scanPath, "--store", storeDir, "--out", outDir2})
+		return runRescore([]string{"--scan", scanPath, "--store", storeDir, "--verify-key", keyFile, "--out", outDir2})
 	})
 	if code != 1 {
 		t.Fatalf("rescore against the tampered store exit = %d, want 1", code)
@@ -685,5 +687,126 @@ func TestRescoreOldRegistryFlagAndUnavailableDiff(t *testing.T) {
 	}
 	if !strings.Contains(out, "diff unavailable") {
 		t.Errorf("rescore stdout should say the diff is unavailable: %q", out)
+	}
+}
+
+// --- v1.1 judge fix-round regressions (M1, M2, M3) ---
+
+func TestRescoreTamperedStoreWithRecomputedHashRefused(t *testing.T) {
+	// M1, the judge's repro via rescore: install the downgraded
+	// 2.0.2 feed, restore ML-KEM-768 to approved/high in place,
+	// recompute the SHA-256 in feed-state.json, keep the stale
+	// .sig. Rescore must refuse with a check 1 (signature) error
+	// and write no outputs.
+	dir := t.TempDir()
+	scanPath, _ := writeBaselineScan(t, dir)
+	tmp := t.TempDir()
+	regPath := downgradedMLKEM768Registry(t, tmp)
+	yaml, err := os.ReadFile(regPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	storeDir, pub, _ := writeStore(t, string(yaml))
+	keyFile := writeKeyFile(t, pub)
+	// Sanity: the untampered store rescores fine.
+	outDir := filepath.Join(dir, "out-good")
+	code, _, errOut := capture(t, func() int {
+		return runRescore([]string{"--scan", scanPath, "--store", storeDir, "--verify-key", keyFile, "--out", outDir})
+	})
+	if code != 0 {
+		t.Fatalf("rescore against the good store exit = %d: %s", code, errOut)
+	}
+	// Tamper: restore the embedded registry (version bumped) in
+	// place, recompute the hash, keep the stale .sig.
+	restored := bumpVersion(loadEmbeddedYAML(t), "2.0.2")
+	writeFile(t, filepath.Join(storeDir, "registry.yaml"), restored)
+	rewriteStoreHash(t, storeDir)
+	outDir2 := filepath.Join(dir, "out-tampered")
+	code, _, errOut = capture(t, func() int {
+		return runRescore([]string{"--scan", scanPath, "--store", storeDir, "--verify-key", keyFile, "--out", outDir2})
+	})
+	if code != 1 {
+		t.Fatalf("rescore against the tampered store exit = %d, want 1", code)
+	}
+	mustContain(t, errOut, "check 1", "tampered-store stderr")
+	if _, err := os.Stat(filepath.Join(outDir2, "scan.json")); !os.IsNotExist(err) {
+		t.Errorf("rescore wrote outputs against a tampered store")
+	}
+}
+
+func TestRescoreRollbackStoreRefused(t *testing.T) {
+	// M2: rescore the baseline scan under the downgraded 2.0.2
+	// registry (via --registry), then roll the store back to a
+	// legitimately-signed 2.0.1 store. The second rescore must
+	// refuse loudly — never silently re-score the alerted registry
+	// as sound.
+	dir := t.TempDir()
+	scanPath, _ := writeBaselineScan(t, dir)
+	tmp := t.TempDir()
+	regPath := downgradedMLKEM768Registry(t, tmp)
+	outDir := filepath.Join(dir, "out-202")
+	code, _, errOut := capture(t, func() int {
+		return runRescore([]string{"--scan", scanPath, "--registry", regPath, "--out", outDir})
+	})
+	if code != 0 {
+		t.Fatalf("rescore under 2.0.2 exit = %d: %s", code, errOut)
+	}
+	rescoredPath := filepath.Join(outDir, "scan.json")
+	rescored := readScanResult(t, rescoredPath)
+	if rescored.RegistryVersion != "2.0.2" {
+		t.Fatalf("rescored RegistryVersion = %q, want 2.0.2", rescored.RegistryVersion)
+	}
+	// Roll back: a legitimately-signed 2.0.1 store.
+	storeDir, pub, _ := writeStore(t, loadEmbeddedYAML(t))
+	keyFile := writeKeyFile(t, pub)
+	outDir2 := filepath.Join(dir, "out-rollback")
+	code, _, errOut = capture(t, func() int {
+		return runRescore([]string{"--scan", rescoredPath, "--store", storeDir, "--verify-key", keyFile, "--out", outDir2})
+	})
+	if code != 1 {
+		t.Fatalf("rollback rescore exit = %d, want 1 (refusal)", code)
+	}
+	mustContain(t, errOut, "older than the registry version the stored scan was scored under", "rollback stderr")
+	if _, err := os.Stat(filepath.Join(outDir2, "scan.json")); !os.IsNotExist(err) {
+		t.Errorf("rescore wrote outputs against a rolled-back store")
+	}
+}
+
+func TestRescoreStoreKeyFingerprint(t *testing.T) {
+	// M3: rescore enforces the same key-fingerprint binding watch
+	// does. A store signed by a test key is refused under the
+	// default (embedded) key, and re-scores fine under --verify-key
+	// naming its key.
+	dir := t.TempDir()
+	scanPath, _ := writeBaselineScan(t, dir)
+	tmp := t.TempDir()
+	regPath := downgradedMLKEM768Registry(t, tmp)
+	yaml, err := os.ReadFile(regPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	storeDir, pub, _ := writeStore(t, string(yaml))
+	// Default key (embedded): refused loudly.
+	outDir := filepath.Join(dir, "out-default-key")
+	code, _, errOut := capture(t, func() int {
+		return runRescore([]string{"--scan", scanPath, "--store", storeDir, "--out", outDir})
+	})
+	if code != 1 {
+		t.Fatalf("rescore under the wrong key exit = %d, want 1", code)
+	}
+	mustContain(t, errOut, "key fingerprint mismatch", "key-mismatch stderr")
+	mustContain(t, errOut, "possible silent key swap", "key-mismatch stderr")
+	// --verify-key naming the store's key: re-scores fine.
+	keyFile := writeKeyFile(t, pub)
+	outDir2 := filepath.Join(dir, "out-verify-key")
+	code, _, errOut = capture(t, func() int {
+		return runRescore([]string{"--scan", scanPath, "--store", storeDir, "--verify-key", keyFile, "--out", outDir2})
+	})
+	if code != 0 {
+		t.Fatalf("rescore under --verify-key exit = %d: %s", code, errOut)
+	}
+	result := readScanResult(t, filepath.Join(outDir2, "scan.json"))
+	if result.RegistryVersion != "2.0.2" {
+		t.Errorf("RegistryVersion = %q, want 2.0.2 from the store registry", result.RegistryVersion)
 	}
 }

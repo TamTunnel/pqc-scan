@@ -164,29 +164,58 @@ func readWatchState(t *testing.T, stateDir string) watch.WatchState {
 	return st
 }
 
-// writeStore builds a fake feed store: registry.yaml + feed-state.json
-// with the correct SHA-256 hash. sig is deliberately absent — watch
-// never verifies signatures (that is VerifyFeed's job); it verifies
-// the store hash via registry.LoadStore.
-func writeStore(t *testing.T, regYAML, fingerprint, date, lastErr string) string {
+// writeStore builds a REAL signed store via registry.InstallFeed
+// with a fresh throwaway keypair, and returns the store dir and the
+// keypair. The feed is signed with priv and installed under pub, so
+// the store carries a valid .sig, the recorded public key, and a
+// correct hash — exactly what LoadStore re-verifies at load. The old
+// hand-built fake store (hash-only, no .sig, no recorded key) is
+// refused by LoadStore now, so tests that need a store must build it
+// this way. A store built here verifies only under --verify-key
+// naming the returned pub: the embedded maintainer key's private
+// half is not available in tests.
+func writeStore(t *testing.T, regYAML string) (string, ed25519.PublicKey, ed25519.PrivateKey) {
 	t.Helper()
-	reg, err := registry.LoadFromBytes([]byte(regYAML))
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sum := sha256.Sum256([]byte(regYAML))
-	dir := t.TempDir()
-	writeFile(t, filepath.Join(dir, "registry.yaml"), regYAML)
-	fs := registry.FeedState{
-		Version: reg.Version, Hash: hex.EncodeToString(sum[:]),
-		KeyFingerprint: fingerprint, Date: date, LastError: lastErr,
+	feedDir := t.TempDir()
+	feedPath := filepath.Join(feedDir, "registry.yaml")
+	sigPath := feedPath + ".sig"
+	writeFile(t, feedPath, regYAML)
+	writeFile(t, sigPath, base64.StdEncoding.EncodeToString(ed25519.Sign(priv, []byte(regYAML)))+"\n")
+	store := t.TempDir()
+	if _, err := registry.InstallFeed(feedPath, sigPath, store, pub, false, nil); err != nil {
+		t.Fatalf("InstallFeed in writeStore failed: %v", err)
 	}
-	data, err := json.MarshalIndent(fs, "", "  ")
+	return store, pub, priv
+}
+
+// rewriteStoreHash recomputes feed-state.json's hash to match the
+// current registry.yaml bytes — what an attacker with state-write
+// access does after editing the registry in place.
+func rewriteStoreHash(t *testing.T, store string) {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(store, "registry.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, filepath.Join(dir, "feed-state.json"), string(data))
-	return dir
+	data, err := os.ReadFile(filepath.Join(store, "feed-state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fs registry.FeedState
+	if err := json.Unmarshal(data, &fs); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(b)
+	fs.Hash = hex.EncodeToString(sum[:])
+	out, err := json.MarshalIndent(fs, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(store, "feed-state.json"), string(out))
 }
 
 // writeKeyFile writes a base64 public-key file (the --verify-key /
@@ -601,7 +630,7 @@ func TestWatchStoreHashMismatch(t *testing.T) {
 	scan, dir := seedWatchScan(t)
 	yaml := bumpVersion(loadEmbeddedYAML(t), "2.0.2")
 	yaml = downgradeEntry(t, yaml, "ML-KEM-768", "watch", "medium")
-	store := writeStore(t, yaml, "", "2026-12-03", "")
+	store, pub, _ := writeStore(t, yaml)
 	// Corrupt the hash: rewrite feed-state.json with a wrong hash.
 	data, err := os.ReadFile(filepath.Join(store, "feed-state.json"))
 	if err != nil {
@@ -614,7 +643,8 @@ func TestWatchStoreHashMismatch(t *testing.T) {
 	fs.Hash = strings.Repeat("0", 64)
 	bad, _ := json.MarshalIndent(fs, "", "  ")
 	writeFile(t, filepath.Join(store, "feed-state.json"), string(bad))
-	code, _, errOut := capture(t, func() int { return runWatch([]string{"--scan", scan, "--store", store}) })
+	keyFile := writeKeyFile(t, pub)
+	code, _, errOut := capture(t, func() int { return runWatch([]string{"--scan", scan, "--store", store, "--verify-key", keyFile}) })
 	if code != 1 {
 		t.Fatalf("hash-mismatch exit = %d, want 1", code)
 	}
@@ -633,27 +663,18 @@ func TestWatchStoreKeyFingerprint(t *testing.T) {
 	yaml := bumpVersion(loadEmbeddedYAML(t), "2.0.2")
 	yaml = downgradeEntry(t, yaml, "ML-KEM-768", "watch", "medium")
 
-	embedded, err := registry.TrustedKey()
-	if err != nil {
-		t.Fatal(err)
-	}
-	embeddedFP := registry.KeyFingerprint(embedded)
-
-	// Good store (embedded key fingerprint): proceeds, alerts on the downgrade.
-	store := writeStore(t, yaml, embeddedFP, "2026-12-03", "")
-	code, out, errOut := capture(t, func() int { return runWatch([]string{"--scan", scan, "--store", store}) })
+	// Good store (test key, verified via --verify-key): proceeds,
+	// alerts on the downgrade.
+	store, pub, _ := writeStore(t, yaml)
+	keyFile := writeKeyFile(t, pub)
+	code, out, errOut := capture(t, func() int { return runWatch([]string{"--scan", scan, "--store", store, "--verify-key", keyFile}) })
 	if code != 1 {
 		t.Fatalf("good-store exit = %d, want 1 (alert): %s %s", code, out, errOut)
 	}
 
-	// Wrong key recorded: refused loudly even though the hash is fine.
-	_, other, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	otherPub := other.Public().(ed25519.PublicKey)
-	storeBad := writeStore(t, yaml, registry.KeyFingerprint(otherPub), "2026-12-03", "")
-	code, _, errOut = capture(t, func() int { return runWatch([]string{"--scan", scan, "--store", storeBad}) })
+	// Wrong key (the default embedded key) against the test-key
+	// store: refused loudly even though the hash is fine.
+	code, _, errOut = capture(t, func() int { return runWatch([]string{"--scan", scan, "--store", store}) })
 	if code != 1 {
 		t.Fatalf("key-mismatch exit = %d, want 1", code)
 	}
@@ -661,11 +682,11 @@ func TestWatchStoreKeyFingerprint(t *testing.T) {
 	mustContain(t, errOut, "possible silent key swap", "key-mismatch stderr")
 
 	// The same store verifies fine under --verify-key naming the
-	// recorded key.
-	keyFile := writeKeyFile(t, otherPub)
+	// recorded key — in a fresh state dir, so the first run's
+	// baseline does not mask it.
 	stateDir := filepath.Join(dir, "watch-state-verify")
 	code, out, errOut = capture(t, func() int {
-		return runWatch([]string{"--scan", scan, "--store", storeBad, "--verify-key", keyFile, "--state", stateDir})
+		return runWatch([]string{"--scan", scan, "--store", store, "--verify-key", keyFile, "--state", stateDir})
 	})
 	if code != 1 {
 		t.Fatalf("--verify-key run exit = %d, want 1 (alert): %s %s", code, out, errOut)
@@ -679,13 +700,21 @@ func TestWatchFeedVerificationFailed(t *testing.T) {
 	scan, dir := seedWatchScan(t)
 	yaml := bumpVersion(loadEmbeddedYAML(t), "2.0.2")
 	yaml = downgradeEntry(t, yaml, "ML-KEM-768", "watch", "medium")
-	embedded, err := registry.TrustedKey()
-	if err != nil {
-		t.Fatal(err)
+	store, pub, priv := writeStore(t, yaml)
+	// Record a verification failure the honest way: attempt to
+	// install a tampered feed — the failure is recorded in
+	// LastError while the good 2.0.2 registry stays installed.
+	badFeed := append([]byte(nil), []byte(yaml)...)
+	badFeed[len(badFeed)-2] ^= 0x01
+	badPath := filepath.Join(dir, "bad.yaml")
+	badSigPath := badPath + ".sig"
+	writeFile(t, badPath, string(badFeed))
+	writeFile(t, badSigPath, base64.StdEncoding.EncodeToString(ed25519.Sign(priv, []byte(yaml)))+"\n")
+	if _, err := registry.InstallFeed(badPath, badSigPath, store, pub, false, nil); err == nil || !strings.Contains(err.Error(), "check 1") {
+		t.Fatalf("tampered install = %v, want a check 1 error", err)
 	}
-	store := writeStore(t, yaml, registry.KeyFingerprint(embedded), "2026-12-03",
-		"check 1 (signature): Ed25519 signature does not verify")
-	code, out, errOut := capture(t, func() int { return runWatch([]string{"--scan", scan, "--store", store}) })
+	keyFile := writeKeyFile(t, pub)
+	code, out, errOut := capture(t, func() int { return runWatch([]string{"--scan", scan, "--store", store, "--verify-key", keyFile}) })
 	if code != 1 {
 		t.Fatalf("feed-error run exit = %d, want 1: %s %s", code, out, errOut)
 	}
@@ -723,7 +752,7 @@ func TestWatchFeedVerificationFailed(t *testing.T) {
 	}
 	// Second run: the standing failure is not re-raised. alerts.json
 	// still holds the current version's alert set.
-	code, out, errOut = capture(t, func() int { return runWatch([]string{"--scan", scan, "--store", store}) })
+	code, out, errOut = capture(t, func() int { return runWatch([]string{"--scan", scan, "--store", store, "--verify-key", keyFile}) })
 	if code != 0 {
 		t.Fatalf("second run exit = %d, want 0: %s %s", code, out, errOut)
 	}
@@ -746,7 +775,7 @@ func TestWatchRegistryWinsOverBadStore(t *testing.T) {
 	regFile := filepath.Join(dir, "registry-2.0.2.yaml")
 	writeFile(t, regFile, yaml)
 	// A store with a bad hash that must be ignored.
-	store := writeStore(t, yaml, "", "2026-12-03", "")
+	store, _, _ := writeStore(t, yaml)
 	data, _ := os.ReadFile(filepath.Join(store, "feed-state.json"))
 	var fs registry.FeedState
 	_ = json.Unmarshal(data, &fs)
@@ -858,4 +887,241 @@ func TestWatchWritesOnlyStateDir(t *testing.T) {
 			t.Errorf("unexpected file in state dir: %s", e.Name())
 		}
 	}
+}
+
+// --- v1.1 judge fix-round regressions (M1, M2, M4, m1, m2) ---
+
+func TestWatchTamperedStoreWithRecomputedHashRefused(t *testing.T) {
+	// M1, the judge's repro end to end: install the downgraded
+	// 2.0.2 feed, restore ML-KEM-768 to approved/high in place,
+	// recompute the SHA-256 in feed-state.json, keep the stale
+	// .sig. Watch must refuse with a check 1 (signature) error —
+	// never exit 0 with "no alerts" — and write no state.
+	isolateHome(t)
+	scan, dir := seedWatchScan(t)
+	yaml := bumpVersion(loadEmbeddedYAML(t), "2.0.2")
+	yaml = downgradeEntry(t, yaml, "ML-KEM-768", "watch", "medium")
+	store, pub, _ := writeStore(t, yaml)
+	restored := bumpVersion(loadEmbeddedYAML(t), "2.0.2")
+	writeFile(t, filepath.Join(store, "registry.yaml"), restored)
+	rewriteStoreHash(t, store)
+	keyFile := writeKeyFile(t, pub)
+	code, _, errOut := capture(t, func() int { return runWatch([]string{"--scan", scan, "--store", store, "--verify-key", keyFile}) })
+	if code != 1 {
+		t.Fatalf("tampered-store exit = %d, want 1", code)
+	}
+	mustContain(t, errOut, "check 1", "tampered-store stderr")
+	if _, err := os.Stat(filepath.Join(dir, "watch-state.json")); !os.IsNotExist(err) {
+		t.Errorf("watch-state.json was written despite the refused store")
+	}
+}
+
+func TestWatchRollbackStoreRefused(t *testing.T) {
+	// M2: alert on 2.0.2, then restore a legitimately-signed 2.0.1
+	// store. The second run must refuse loudly — never exit 0 with
+	// no alerts — and must not touch the alert record.
+	isolateHome(t)
+	scan, dir := seedWatchScan(t)
+	yaml2 := bumpVersion(loadEmbeddedYAML(t), "2.0.2")
+	yaml2 = downgradeEntry(t, yaml2, "ML-KEM-768", "watch", "medium")
+	store2, pub2, _ := writeStore(t, yaml2)
+	key2 := writeKeyFile(t, pub2)
+	code, _, errOut := capture(t, func() int { return runWatch([]string{"--scan", scan, "--store", store2, "--verify-key", key2}) })
+	if code != 1 {
+		t.Fatalf("2.0.2 run exit = %d, want 1 (alert): %s", code, errOut)
+	}
+	before := readAlerts(t, dir)
+	if len(before.Alerts) == 0 {
+		t.Fatal("no alerts recorded for 2.0.2")
+	}
+	// Roll back: a legitimately-signed 2.0.1 store.
+	yaml1 := loadEmbeddedYAML(t)
+	store1, pub1, _ := writeStore(t, yaml1)
+	key1 := writeKeyFile(t, pub1)
+	code, _, errOut = capture(t, func() int { return runWatch([]string{"--scan", scan, "--store", store1, "--verify-key", key1}) })
+	if code != 1 {
+		t.Fatalf("rollback run exit = %d, want 1 (refusal)", code)
+	}
+	mustContain(t, errOut, "older than the registry version watch last applied", "rollback stderr")
+	after := readAlerts(t, dir)
+	if len(after.Alerts) != len(before.Alerts) {
+		t.Errorf("alerts.json changed across the refused rollback: %d -> %d", len(before.Alerts), len(after.Alerts))
+	}
+}
+
+func TestWatchRegistryRollbackPreservesAlerts(t *testing.T) {
+	// M4: after alerting on 2.0.2, an explicit --registry pointing
+	// at the 2.0.1 registry derives no new alerts — but it must not
+	// clear the alert record. alerts.json keeps the 2.0.2 alerts
+	// and the run warns loudly.
+	isolateHome(t)
+	scan, dir := seedWatchScan(t)
+	yaml2 := bumpVersion(loadEmbeddedYAML(t), "2.0.2")
+	yaml2 = downgradeEntry(t, yaml2, "ML-KEM-768", "watch", "medium")
+	store, pub, _ := writeStore(t, yaml2)
+	keyFile := writeKeyFile(t, pub)
+	code, _, errOut := capture(t, func() int { return runWatch([]string{"--scan", scan, "--store", store, "--verify-key", keyFile}) })
+	if code != 1 {
+		t.Fatalf("2.0.2 run exit = %d, want 1 (alert): %s", code, errOut)
+	}
+	before := readAlerts(t, dir)
+	if len(before.Alerts) == 0 {
+		t.Fatal("no alerts recorded for 2.0.2")
+	}
+	regFile := filepath.Join(dir, "registry-2.0.1.yaml")
+	writeFile(t, regFile, loadEmbeddedYAML(t))
+	code, _, errOut = capture(t, func() int { return runWatch([]string{"--scan", scan, "--registry", regFile}) })
+	if code != 0 {
+		t.Fatalf("--registry rollback run exit = %d, want 0: %s", code, errOut)
+	}
+	mustContain(t, errOut, "WARNING", "rollback-run stderr")
+	mustContain(t, errOut, "preserving", "rollback-run stderr")
+	after := readAlerts(t, dir)
+	if len(after.Alerts) != len(before.Alerts) || after.RegistryVersion != before.RegistryVersion {
+		t.Errorf("alerts.json cleared or rewritten by the rollback run: %+v -> %+v", before, after)
+	}
+}
+
+func TestWatchCorruptAlertsPreservedOnNoOp(t *testing.T) {
+	// m1: a truncated/corrupt alerts.json is never silently
+	// rewritten empty. On the no-op path (nothing moved) the run
+	// warns loudly and leaves the file exactly as it was.
+	isolateHome(t)
+	scan, dir := seedWatchScan(t)
+	yaml := bumpVersion(loadEmbeddedYAML(t), "2.0.2")
+	yaml = downgradeEntry(t, yaml, "ML-KEM-768", "watch", "medium")
+	store, pub, _ := writeStore(t, yaml)
+	keyFile := writeKeyFile(t, pub)
+	code, _, errOut := capture(t, func() int { return runWatch([]string{"--scan", scan, "--store", store, "--verify-key", keyFile}) })
+	if code != 1 {
+		t.Fatalf("first run exit = %d, want 1 (alert): %s", code, errOut)
+	}
+	alertsPath := filepath.Join(dir, "alerts.json")
+	writeFile(t, alertsPath, `{"registry_version": "2.0.2", "alerts": [{broken`)
+	code, _, errOut = capture(t, func() int { return runWatch([]string{"--scan", scan, "--store", store, "--verify-key", keyFile}) })
+	if code != 0 {
+		t.Fatalf("second run exit = %d, want 0: %s", code, errOut)
+	}
+	mustContain(t, errOut, "WARNING", "corrupt-alerts stderr")
+	mustContain(t, errOut, "unreadable", "corrupt-alerts stderr")
+	after, err := os.ReadFile(alertsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != `{"registry_version": "2.0.2", "alerts": [{broken` {
+		t.Errorf("corrupt alerts.json was rewritten: %q", string(after))
+	}
+}
+
+func TestWatchCorruptAlertsWarnedOnWrite(t *testing.T) {
+	// m1 on the write path: when a newer registry raises new
+	// alerts, a corrupt alerts.json warns loudly — and the freshly
+	// derived alert set is what gets written (the corrupt file
+	// cannot be preserved, but the warning names it).
+	isolateHome(t)
+	scan, dir := seedWatchScan(t)
+	yaml2 := bumpVersion(loadEmbeddedYAML(t), "2.0.2")
+	yaml2 = downgradeEntry(t, yaml2, "ML-KEM-768", "watch", "medium")
+	store2, pub2, _ := writeStore(t, yaml2)
+	key2 := writeKeyFile(t, pub2)
+	code, _, errOut := capture(t, func() int { return runWatch([]string{"--scan", scan, "--store", store2, "--verify-key", key2}) })
+	if code != 1 {
+		t.Fatalf("2.0.2 run exit = %d, want 1 (alert): %s", code, errOut)
+	}
+	writeFile(t, filepath.Join(dir, "alerts.json"), `{"registry_version": "2.0.2", "alerts": [{broken`)
+	// 2.0.3 downgrades a second algorithm: a new alert is derived.
+	yaml3 := bumpVersion(loadEmbeddedYAML(t), "2.0.3")
+	yaml3 = downgradeEntry(t, yaml3, "ML-KEM-768", "watch", "medium")
+	yaml3 = downgradeEntry(t, yaml3, "ML-KEM-1024", "watch", "medium")
+	store3, pub3, _ := writeStore(t, yaml3)
+	key3 := writeKeyFile(t, pub3)
+	code, _, errOut = capture(t, func() int { return runWatch([]string{"--scan", scan, "--store", store3, "--verify-key", key3}) })
+	if code != 1 {
+		t.Fatalf("2.0.3 run exit = %d, want 1 (alert): %s", code, errOut)
+	}
+	mustContain(t, errOut, "WARNING", "corrupt-alerts stderr")
+	mustContain(t, errOut, "unreadable", "corrupt-alerts stderr")
+	af := readAlerts(t, dir)
+	if af.RegistryVersion != "2.0.3" {
+		t.Errorf("alerts.json version = %q, want 2.0.3", af.RegistryVersion)
+	}
+	found := false
+	for _, a := range af.Alerts {
+		for _, id := range a.AffectedAlgorithms {
+			if id == "ML-KEM-1024" {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Errorf("no ML-KEM-1024 alert in %+v", af.Alerts)
+	}
+}
+
+func TestWatchNoAlertPrintsAgility(t *testing.T) {
+	// m2: the no-alert output always prints the agility numbers,
+	// including a sub-threshold drop. The fixture is a sound-only
+	// inventory (no quantum-vulnerable findings, so the M8 cap does
+	// not apply): 6 findings, agility 30 under the embedded
+	// registry. Changing SHA-512's swap_cost from config to code
+	// drops the total by 2 (30 -> 28) — below the advisory
+	// threshold, so no alert fires, but the numbers must be
+	// printed.
+	isolateHome(t)
+	dir := t.TempDir()
+	srcDir := filepath.Join(dir, "src")
+	if err := os.MkdirAll(srcDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(srcDir, "main.go"), "package main\n\nimport (\n\t\"crypto/aes\"\n\t\"crypto/cipher\"\n\t\"crypto/sha256\"\n\t\"fmt\"\n)\n\nfunc main() {\n\tkey := make([]byte, 32)\n\tblock, _ := aes.NewCipher(key)\n\tgcm, _ := cipher.NewGCM(block)\n\t_ = gcm\n\th := sha256.Sum256([]byte(\"hello\"))\n\tfmt.Printf(\"%x\\n\", h)\n}\n")
+	writeFile(t, filepath.Join(srcDir, "multi.go"), "package main\n\nimport (\n\t\"crypto/aes\"\n\t\"crypto/cipher\"\n\t\"crypto/hmac\"\n\t\"crypto/sha256\"\n\t\"crypto/sha512\"\n\t\"fmt\"\n)\n\nfunc multi() {\n\tk16 := make([]byte, 16)\n\tb128, _ := aes.NewCipher(k16)\n\t_, _ = cipher.NewGCM(b128)\n\tk32 := make([]byte, 32)\n\tb256, _ := aes.NewCipher(k32)\n\t_, _ = cipher.NewGCM(b256)\n\th1 := sha256.Sum256([]byte(\"a\"))\n\th2 := sha512.Sum512([]byte(\"b\"))\n\tm := hmac.New(sha256.New, k32)\n\tm.Write([]byte(\"c\"))\n\tfmt.Printf(\"%x %x %x\\n\", h1, h2, m.Sum(nil))\n}\n")
+	scanRes, err := doScan(srcDir, 10, 3, nil, "", false, false)
+	if err != nil {
+		t.Fatalf("doScan failed: %v", err)
+	}
+	if scanRes.Agility.Total != 30 {
+		t.Fatalf("fixture agility = %d, want 30", scanRes.Agility.Total)
+	}
+	scanPath := filepath.Join(dir, "scan.json")
+	data, err := json.Marshal(scanRes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, scanPath, string(data))
+	// Baseline run under the embedded registry: no alerts, and
+	// the baseline print carries the agility numbers.
+	code, out, errOut := capture(t, func() int { return runWatch([]string{"--scan", scanPath}) })
+	if code != 0 {
+		t.Fatalf("baseline run exit = %d, want 0: %s %s", code, out, errOut)
+	}
+	mustContain(t, out, "agility 30", "baseline stdout")
+	// Second run, same registry: the no-op print carries them too.
+	code, out, _ = capture(t, func() int { return runWatch([]string{"--scan", scanPath}) })
+	if code != 0 {
+		t.Fatalf("no-op run exit = %d, want 0", code)
+	}
+	mustContain(t, out, "agility 30", "no-op stdout")
+	// Registry with SHA-512's swap_cost config -> code: agility
+	// drops 30 -> 28, below the advisory threshold — no alert,
+	// but the move is printed.
+	regYAML := loadEmbeddedYAML(t)
+	lines := strings.Split(regYAML, "\n")
+	for i, ln := range lines {
+		if ln == "  - id: SHA-512" {
+			for j := i; j < i+15 && j < len(lines); j++ {
+				if strings.HasPrefix(strings.TrimSpace(lines[j]), "swap_cost:") {
+					lines[j] = strings.Replace(lines[j], "config", "code", 1)
+					break
+				}
+			}
+			break
+		}
+	}
+	regFile := filepath.Join(dir, "registry.yaml")
+	writeFile(t, regFile, strings.Join(lines, "\n"))
+	code, out, _ = capture(t, func() int { return runWatch([]string{"--scan", scanPath, "--registry", regFile}) })
+	if code != 0 {
+		t.Fatalf("sub-threshold run exit = %d, want 0 (no alert)", code)
+	}
+	mustContain(t, out, "agility 30 -> 28", "sub-threshold stdout")
 }
