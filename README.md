@@ -1,0 +1,380 @@
+# pqc-scan
+
+A read-only scanner that answers one question about your code: **where
+is your cryptography still the old kind, and how fast could you change
+it if the replacement weakens?**
+
+Live demo (sample scan + walkthrough video):
+https://tamtunnel.github.io/pqc-scan/
+
+## The problem, in plain language
+
+Almost everything that keeps secrets safe on the internet today — the
+lock on a website, the signature on a software update, the key exchange
+that starts an encrypted connection — relies on two kinds of maths:
+RSA and elliptic curves. A sufficiently powerful quantum computer could
+break both. That computer does not exist yet, and nobody can say when
+it will. But an attacker can record your encrypted traffic *today* and
+decrypt it *later* ("harvest now, decrypt later"), and can collect
+signatures today to forge with later ("trust now, forge later"). So
+data and signatures with a long life need to move to new,
+quantum-resistant algorithms before the old ones stop being safe —
+NIST has standardised them (ML-KEM for key exchange, ML-DSA for
+signatures), and quantum-vulnerable public-key cryptography is
+deprecated after 2030 and disallowed after 2035.
+
+On December 2, 2026, the US Office of the National Cyber Director,
+NSA and CISA said in a joint statement that recent AI advances "do not
+present an immediate and widespread threat" to current cryptography —
+but that industry and government must "expeditiously upgrade our
+digital infrastructure". The NSA separately told National Security
+System owners to "immediately accelerate" the move. Eight large tech
+companies — Amazon, Anthropic, Apple, Cloudflare, Google, Microsoft,
+OpenAI, Oracle — jointly backed the US guidance to move to the NIST
+post-quantum standards "as soon as possible". Cloudflare CEO Matthew
+Prince went further: "Do not ignore this. Do not underestimate it.
+Yes, we were briefed on something. Yes, it's a big deal. No, we can't
+give you all the details yet. But it is urgent to move encrypted
+systems to post-quantum (maybe more appropriately called post-AI)
+standards" — and urged organisations to "assume anything that uses RSA
+or Elliptic Curve cryptography" is affected. That last part is his
+gloss, not a US Government statement: the joint statement names no
+algorithm, and the NSA names none as broken. And the signatories do
+not yet practise what they preach: on December 3, all eight still
+proved their identity with classical signatures — ECDSA P-256 on four,
+RSA-2048 on four, none with ML-DSA. At the same time, a November 30, 2026
+research result showed the new lattice maths itself can, in principle,
+be attacked — the attack needs vastly more computation than is
+plausible today, but confidence in any single replacement is no longer
+absolute. So the honest goal is not "migrate to ML-KEM and be done".
+It is: **know what you have, migrate hybrid-first, and be able to swap
+again quickly.**
+
+## The solution
+
+`pqc` is a single static binary you run on a repository or a laptop.
+It is read-only: it finds cryptography, it never changes keys,
+certificates, code or traffic. In minutes it produces:
+
+- **A CBOM** (Cryptography Bill of Materials, CycloneDX 1.7 JSON) —
+  a machine-readable inventory of every crypto use it found.
+- **A Mosca-ranked migration plan** — which findings matter most,
+  given how long your data must stay secret and how long migration
+  takes, with a swap runbook (config change, probe command, rollback)
+  per wave. KEX hybrid first, signatures second, diversification
+  third, code signing last.
+- **A crypto-agility score (0–100)** with five printed components —
+  family concentration, hybrid coverage, fallback presence, swap path,
+  vendor/HSM lock. A system fully migrated to ML-KEM but single-family,
+  with no hybrid and no fallback, scores *worse* than a half-migrated
+  system with hybrid + fallback. That inversion is the point.
+- **A one-page board report** (`board.html`) — exposure in one
+  sentence, the agility score, the top 5 findings, and the next wave.
+  A reviewer who has never seen the repo should be able to state all
+  three in 5 minutes.
+- **A live TLS probe** (`pqc probe`) that runs two handshakes per host
+  — hybrid-first and hybrid-only — and flags a host that negotiates
+  hybrid when it is the only option but picks classical when both are
+  offered. That is a *downgrade finding*, not a pass. In practice the
+  probe's ceiling on real hosts is **downgrade-candidate**: every
+  public host tested so far rejects a hybrid-only offer (server
+  policy), so hybrid support cannot be verified and the probe says so
+  instead of claiming a proven downgrade. A proven downgrade needs a
+  successful hybrid-only handshake; see residual risks.
+- **CI gating** (`pqc check` / `pqc diff`) — fail a pull request that
+  introduces a new quantum-vulnerable algorithm versus a baseline.
+  The default deny list is public-key algorithms only (RSA-*,
+  ECDSA-*, DH-*, Ed25519, X25519, UNKNOWN-*): MD5, SHA-1 and other
+  classically-weak hashes are reported in the inventory, not gated —
+  they are classically broken, not quantum-vulnerable.
+
+It never claims a system is "quantum-safe" after migration. ML-KEM is
+the current approved replacement, not a final endpoint.
+
+## Quick start
+
+```sh
+# Build (Go 1.24+; stdlib only, no third-party dependencies)
+go build -o pqc ./cmd/pqc
+
+# Scan a repository (writes scan.json, cbom.json, report.md, report.html, board.html)
+./pqc scan /path/to/repo --out ./pqc-out
+
+# Scan your own machine with the same scanners
+./pqc scan --personal --out ./pqc-out
+
+# Probe hosts (hybrid-first AND hybrid-only handshakes)
+./pqc probe example.com cloudflare.com
+
+# CI: save a baseline once, then gate PRs
+./pqc scan . --out ./pqc-out
+cp ./pqc-out/scan.json baseline.json
+./pqc check --baseline baseline.json .
+./pqc diff --baseline baseline.json .
+
+# Regenerate reports from a saved scan (--scan is primary;
+# --cbom is a deprecated alias for the same flag)
+./pqc report --scan ./pqc-out/scan.json --out ./pqc-out
+```
+
+`pqc scan` always exits 0 unless an error occurs. `pqc check` exits 1
+if the policy fails. `pqc diff` exits 0. Offline by default, no
+telemetry; the only network use is `pqc probe` against hosts you name.
+
+## Gate integrity — the deny list is authoritative
+
+A scanner that can be talked out of its own findings manufactures
+assurance. Two rules keep the gate honest:
+
+- **The baseline is the committed baseline (M5).** In a git repo,
+  `pqc check` fails if `baseline.json` differs from the committed
+  HEAD or is untracked — a PR must not add crypto and whitelist it
+  in the same change. In CI, gate against the base branch explicitly:
+  `pqc check --baseline baseline.json --baseline-ref origin/main .`
+  reads the baseline from that ref, ignoring the PR checkout
+  entirely. `--allow-baseline-change` accepts a changed baseline
+  (loudly, on stderr) for the deliberate case — a baseline update
+  belongs in its own reviewed PR. Outside a git repo the baseline
+  cannot be verified at all, so `pqc check` fails unless
+  `--allow-baseline-change` is passed (do not rely on an unverified
+  baseline in CI).
+- **A registry edit cannot silently demote a denied algorithm
+  (M6).** The deny list wins over registry status: a `--registry`
+  file marking RSA-2048 `approved` still fails the check, reported
+  as a status override. `--allow-status-override` accepts it
+  (loudly, on stderr). The same rule applies to `UNKNOWN-*`
+  findings: an RSA key of unrecognised size, an unparseable OpenSSH
+  key, or an encrypted key the scanner cannot open is
+  quantum-vulnerable and denied until it is identified — never
+  silently clean.
+- **Replacement candidates are validated at load (M7).** A
+  `replacement_candidates` entry whose id is not in the registry, or
+  whose declared family disagrees with the entry, is a hard load
+  error — a typo can never become a plan step.
+- **`pqc report` refuses a CBOM as input (M9).** `report --scan`
+  takes a `scan.json`; passing a `cbom.json` fails with a clear
+  error instead of silently regenerating empty reports and
+  overwriting the inventory.
+
+## Coverage — what the scan looks at, and what it skips
+
+- `vendor/` is scanned: vendored crypto is compiled into the binary
+  and is a genuine migration surface.
+- `node_modules/` and `dist/` are skipped by default: they are
+  third-party trees / build artifacts whose crypto is the
+  dependencies' (type declarations and built copies of `src/` drown
+  the repo's own inventory). They are **recorded, not silent**:
+  `scan.json` lists them in `skipped_dirs` with file counts, the
+  scan prints a stderr warning, and the reports note them. Use
+  `pqc scan --include-all` to scan them too. Only VCS metadata
+  (`.git`, `.hg`, `.svn`) is skipped without a count.
+- Files over 5 MiB and unreadable files are recorded in
+  `skipped_files` with a reason; a scan reporting 0 findings with
+  non-empty skipped lists is not a clean bill of health. An empty
+  scan writes `"findings": []`, never `null`, and empty skipped
+  lists write `"skipped_files": []` / `"skipped_dirs": []`.
+- Scan outputs default to `<root>/pqc-out` (never the scanned root
+  itself, and never the caller's working directory when the root is
+  elsewhere); `--out` overrides.
+- **Keys are found by content, not just by name.** Extensionless
+  files are sniffed for a PEM header, so a purpose-named key
+  (`~/.ssh/mykey`, `~/.ssh/work_ed25519`) is found like
+  `~/.ssh/id_rsa`. An extensionless file with no PEM header is
+  recorded in `skipped_files`, never hidden as clean. JWK/JWKS
+  files (`{"kty": "RSA", ...}`) are parsed too — the modulus is
+  fingerprinted, never emitted, and a symmetric (`oct`) key's secret
+  is never read. Symlinked directories are walked (with a loop
+  guard); a symlink loop is recorded as skipped.
+- **Python limits.** `from hashlib import md5`, aliased imports
+  (`import hashlib as h`), `hashlib.new(<variable>)`,
+  `getattr(hashlib, "md5")()`, `importlib.import_module("hashlib")`
+  and `__import__("hashlib")` with a literal module name are
+  resolved. A `getattr` whose algorithm name is itself a variable
+  is reported as `UNKNOWN-hash` (0.5) rather than dropped; a
+  variable JWT algorithm in JS is `UNKNOWN-jwt`. Not resolved:
+  a dynamic import with a *variable* module name, a JS template
+  literal with `${}` interpolation, a computed JS property name
+  built from more than two concatenated literals, or a Go crypto
+  function passed through a parameter, return value, or struct
+  field (only direct `var Gen = rsa.GenerateKey` assignments are
+  tracked as aliases). Line-level rules miss multi-line tokens.
+- **One finding per algorithm+role per file.** Multiple uses of the
+  same algorithm in one file merge into a single finding anchored
+  to the first line, with every line cited in its evidence — that
+  is the counting unit, not a bug. Per-line granularity is lost,
+  and a line shift above the first line renumbers the finding in
+  `diff` (see residual risks).
+- **Agility is capped, not gameable (M8).** A quantum-vulnerable
+  finding earns no fallback or diversity credit, and any repo
+  carrying one caps at 40/100. The board report leads with Mosca
+  risk first when any finding is high-risk. An empty inventory
+  scores agility 0/100 ("not applicable") — there is no crypto to
+  be agile about.
+
+## Architecture
+
+```
+pqc (Go CLI, single static binary, stdlib only)
+├── cmd/pqc — scan | probe | check | diff | report | version
+├── internal/scanner — code scanner (Go, Python, JS/TS), cert/key scanner, manifest scanner
+├── internal/probe — live TLS probe, both-offerings test (hybrid-first + hybrid-only)
+├── internal/registry — versioned algorithms registry (algorithms.yaml, v2 schema:
+│   family, assumption, confidence + source + date, lifecycle status,
+│   ordered replacement candidates, swap cost). Scorer, planner and
+│   policy read the registry; they never hardcode an algorithm name.
+├── internal/score — Mosca scorer (deadline always 2030/2035, never a
+│   predicted quantum-computer date) + agility scorer (pure function)
+├── internal/plan — wave planner with a swap runbook per wave
+├── internal/cbom — CycloneDX 1.7 CBOM (JSON only) + structural validation
+├── internal/policy — policy file (deny list), baseline store, check/diff
+└── internal/report — Markdown, static HTML, one-page board report
+```
+
+Data flow: scan/probe → normalise → Mosca + agility → plan (with swap
+runbook) → report (CBOM + board page) / check. The registry version is
+recorded in every CBOM, and `diff` warns on mismatch.
+
+## FAQs
+
+**Is my code changed?** No. The scanner only reads files and, for
+`probe`, makes TLS handshakes to hosts you name. It holds no
+production credentials and writes only to the `--out` directory.
+The scanner finds signature uses; it does not migrate them.
+
+**Does it include my private keys in the CBOM?** No. Only
+fingerprints and metadata are recorded. Evidence that looks like a PEM
+block is stripped before output, and the finished CBOM is scanned for
+key markers before it is written.
+
+**What does "agility 42/100" mean?** It means the *system* would
+struggle to swap algorithms quickly: probably one family carries most
+of the crypto, few endpoints negotiate hybrid, or there is no fallback
+and no documented rollback. Fix the lowest component first; the board
+report prints all five with their meanings.
+
+**Why does a fully ML-KEM-migrated repo score below 60 on agility?**
+Because it is a single-family bet. If structured lattices weaken
+further, that repo has no second family, no hybrid and no fallback.
+Hybrid-first plus a diversification wave (e.g. SLH-DSA for a subset of
+signatures, HQC watched as a KEX backup) scores higher.
+
+**What if a host "supports hybrid"?** Check both handshakes. A host
+that negotiates hybrid-only but picks classical when both are offered
+is a downgrade finding. The Dec 1 validation found 8 of 8 hosts
+picking classical when both are offered — but on every one the
+hybrid-only handshake failed, so they are reported as
+downgrade-candidates, not proven downgrades (see residual risks).
+`pqc probe` records both negotiated groups.
+
+**RSA-2048 is broken now, right?** No. RSA-2048 is **not** broken: no
+2048-bit key has been factored (largest public factor: RSA-896, Sept
+2026), and neither the Dec 2 joint statement nor the NSA advisory
+names RSA or elliptic-curve cryptography as broken. The statement says
+recent advances "do not present an immediate and widespread threat".
+Cloudflare CEO Matthew Prince has separately urged organisations to
+"assume anything that uses RSA or Elliptic Curve cryptography" — that
+is his gloss, not a US Government statement.
+
+**What about the November 30 lattice papers?** Anthropic reported a
+quasi-polynomial quantum algorithm for structured lattices (the maths
+behind ML-KEM/ML-DSA). Anthropic itself says the results "do not have
+practical, real-world consequences for today's security systems", and
+the Cryptography Incident Review Group assessed the attack as needing
+"vastly more computation than the best previously known attacks" —
+"galactic" at deployed sizes. Both recommend continuing the transition
+with hybrid setups and agile systems. That is what this tool measures.
+
+**Which algorithms are covered?** The registry (`internal/registry/
+algorithms.yaml`) is the source of truth: RSA, ECDSA, Ed25519, DH,
+ECDH, X25519, X25519MLKEM768, ML-KEM-512/768/1024, ML-DSA-44/65/87,
+SLH-DSA, HQC-128/192/256, SHA-1/256/384/512, MD5, DES, 3DES,
+AES-128/256-GCM, bcrypt, HMAC-SHA1/256, CSPRNG, PRNG-WEAK. A new
+algorithm, confidence level or deprecation date is a registry edit
+plus a test — no scorer/planner/policy code change.
+
+**Can I run it in CI?** Yes — that is the point. See `.github/
+workflows/pqc.yml` for an example that builds the binary, runs
+`pqc scan .` and gates with `pqc check` on pull requests.
+
+## Residual risks
+
+- **Hyperion comparison still untested.** The Dec 1 validation could
+  not run CBOMkit Hyperion (the sandbox routes JVM TCP through the
+  egress proxy, which denies loopback). Until that run exists on a
+  machine where JVM loopback works — or the residual risk is accepted
+  in writing — the claim "deeper than the incumbents on Go/Python"
+  rests on the CryptoAgility comparison only (57% recall, 12/21).
+- **First 5 CI users not yet confirmed.** Distribution is the product;
+  five named repos/teams running `pqc scan` in CI in week 1 is still
+  an open pre-build condition.
+- **RSA-2048 is NOT broken** — and this tool must never be marketed as
+  if it were. See the FAQ above.
+- **ML-KEM is not a final endpoint.** A future lattice result could
+  lower confidence further; the registry is built to re-rank on a
+  registry edit with no code change, but that path (registry-downgrade
+  simulation) is a test, not a guarantee.
+- **Signatures are the hardest part.** None of the eight Dec 2
+  signatories' sites presented a PQC certificate in Dec 3 testing.
+- **JS/TS `Math.random()` is flagged only in a security context.**
+  A `Math.random()` call is reported as PRNG-WEAK only when the same
+  line names a security use (token, session, secret, password, reset,
+  auth, nonce, OTP, CSRF, API key, credential). Bare `Math.random()`
+  — a test UID, a fake-email local-part, a UI shuffle — is not
+  flagged, and a token built across lines, or named only in the
+  enclosing function, is missed. Check token generation manually
+  where it spans lines.
+- **Toolchain is Go 1.26.0, spec asked for 1.27.** ASSESSMENT-v2 §5
+  specifies a Go 1.27 toolchain; this build was built and tested
+  with the Go 1.26.0 toolchain installed on this machine, `go` line
+  1.24. There is no functional gap: X25519MLKEM768 is offered live
+  by the Go 1.26 stdlib, and the probe, scanner and CBOM validation
+  all pass. Re-test on a 1.27 toolchain before claiming 1.27.
+- **Coverage limits.** The scanner cannot see inside unreadable
+  firmware or HSM-bound keys; those are reported as unknown / manual
+  review, never hidden as clean. False positives and negatives are
+  possible; every finding carries its evidence and confidence so it
+  can be checked.
+- **TLS probe: hybrid-only handshakes fail against real hosts, and
+  `downgrade-candidate` is the ceiling there.** Verified 2026-12-03
+  with two independent clients, both through the same egress proxy:
+  the minimal Go stdlib probe ran all ten hosts (google.com,
+  cloudflare.com, github.com, amazon.com, apple.com, microsoft.com,
+  wikipedia.org, nginx.org, openai.com, anthropic.com), and OpenSSL
+  3.5.4 `s_client` ran google.com and cloudflare.com only — the
+  earlier wording implied OpenSSL ran all ten; it did not. Offering
+  only X25519MLKEM768 to all ten hosts returns a TLS
+  handshake_failure alert, while both clients negotiate hybrid-first
+  (server picks X25519) and hybrid+P-256+P-384 (server picks P-256)
+  — and fail again on hybrid+P-521 and hybrid+X448. The cause is **server
+  policy**, not Go's ClientHello and not the proxy: the offer must
+  contain a classical group the server supports. A multi-group offer
+  containing hybrid therefore cannot distinguish "supports hybrid,
+  prefers classical" from "no hybrid support" (both predict a
+  classical pick), so it must not upgrade a candidate to a proven
+  downgrade. The probe reports these hosts as **downgrade-candidate**
+  (they pick classical X25519 when both groups are offered, and
+  hybrid support could not be verified). A proven "downgrade"
+  requires a successful hybrid-only handshake; that path is tested
+  locally (a hybrid server classifies `hybrid`, and the classifier
+  table covers `downgrade`), so any host that does accept hybrid-only
+  will be classified correctly. Full evidence:
+  `internal/probe/DECIDING-TEST-2026-12-03.md`. Note the Sulat Dec 3
+  result (hybrid-only succeeded on their test) is not reproduced by
+  either client here; their hosts and client are unknown from the
+  report, so neither result is disproven — the probe records both
+  offerings so the two tests are never conflated. The probe honours
+  HTTPS_PROXY via CONNECT, falling back to a direct dial if the proxy
+  dial fails.
+- **Line-based finding IDs make `diff` noisy on line shifts.**
+  Finding IDs are `source|algorithm|file|line`, so deleting lines
+  above a finding renumbers it into an added+removed pair. `check`
+  still behaves correctly (removals never fail; only genuinely new
+  denied algorithms fail), but expect churn in `diff` output after
+  edits that move code.
+- **TLS probe etiquette.** `probe` makes real handshakes. Probe only
+  hosts you own or have permission to test, and note it in your
+  runbook; a probe can be mistaken for scanning.
+
+## License
+
+Apache 2.0. See LICENSE.
