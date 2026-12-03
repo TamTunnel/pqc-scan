@@ -189,18 +189,41 @@ scan was scored under, else when it is the previous feed's registry
 both artifacts; a transition whose old registry is not available
 from signed material is refused loudly (delete the state directory
 to re-establish a baseline, or re-scan under the current registry).
+The same verification runs as a cross-check when the recorded old
+registry is not bound to the signed chain — a registry recorded
+from an explicit `--registry` file, or one the active feed does not
+name as its predecessor — and the active registry comes from the
+signed store: an unbound recorded diff cannot be the sole basis
+for "no alerts", so the transition is re-derived from signed
+material and missing alerts are re-raised (or the run refuses when
+the old side cannot be resolved). The general rule: "no alerts" is
+reported only when the full history from the scan's recorded
+registry version to the current version has been checked against
+signed material; anything that cannot be verified is disclosed
+loudly, and the safe default is to re-alert (or refuse), never to
+stay silent. A residual that can produce a silent "no alerts" is
+a bug, not a residual.
 Residuals, stated plainly: (a) an explicit `--registry` file is not
 a feed, so the `previous_hash` binding does not apply to a registry
-recorded from one — the `feed_hash` check stands, and the
-recorded-transition verification is the backstop; (b) when the scan
-predates the previous feed, only the most recent step of the
-transition is verified from signed material — a downgrade in the
-unverified prefix (between the scan's version and the previous
-feed) cannot be checked, because only the previous feed's hash, not
-its bytes, survives; (c) when the scan was re-scored past the
-recorded transition, the old registry is no longer available from
-signed material, so a history/`alerts.json` mismatch on that version
-warns loudly rather than re-raising what cannot be recomputed. A store
+recorded from one — but when the active registry comes from the
+signed store the cross-check above re-derives the transition from
+signed material and re-raises what it warranted, so the recorded
+diff is never the sole basis for "no alerts" (when the active
+registry is itself an explicit file or the embedded registry there
+is no signed anchor to cross-check against, so the recorded diff
+stands on its own — a documented limitation, not a silence path);
+(b) when the scan predates the previous feed, only the most recent
+step of the transition is verified from signed material — a
+downgrade in the unverified prefix (between the scan's version and
+the previous feed) cannot be checked, because only the previous
+feed's hash, not its bytes, survives — so the run warns loudly
+naming the unchecked prefix step, and the "no alerts" output is
+scoped to the verified step: it does not claim the prefix was
+checked (re-scan under the current registry to fully verify);
+(c) when the scan was re-scored past the recorded transition, the
+old registry is no longer available from signed material, so a
+history/`alerts.json` mismatch on that version warns loudly rather
+than re-raising what cannot be recomputed. A store
 whose files were edited, re-signed by another key, or rolled back
 after install is refused loudly, never silently used — and version
 monotonicity holds at load too: `watch` refuses a registry (store

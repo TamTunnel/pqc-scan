@@ -192,6 +192,46 @@ func writeStore(t *testing.T, regYAML string) (string, ed25519.PublicKey, ed2551
 	return store, pub, priv
 }
 
+// installFeed installs one feed YAML into an existing store with
+// the given keypair, via registry.InstallFeed (real verification).
+// Use it to build a multi-step feed chain in one store: each
+// install verifies against the previous feed (version monotonicity
+// and the previous_hash chain), so the store ends at the last
+// installed feed with the whole chain verified.
+func installFeed(t *testing.T, store string, pub ed25519.PublicKey, priv ed25519.PrivateKey, regYAML string) {
+	t.Helper()
+	feedDir := t.TempDir()
+	feedPath := filepath.Join(feedDir, "registry.yaml")
+	sigPath := feedPath + ".sig"
+	writeFile(t, feedPath, regYAML)
+	writeFile(t, sigPath, base64.StdEncoding.EncodeToString(ed25519.Sign(priv, []byte(regYAML)))+"\n")
+	if _, err := registry.InstallFeed(feedPath, sigPath, store, pub, false, nil); err != nil {
+		t.Fatalf("InstallFeed failed: %v", err)
+	}
+}
+
+// seedWatchScanAtVersion copies the committed baseline.json into a
+// temp dir as scan.json with its top-level registry_version
+// rewritten to version. The findings are the baseline's (they are
+// the input the watch re-scores); only the recorded version
+// changes, which is the metadata the transition logic reads.
+// (The second "registry_version" in the file is the nested agility
+// record's and is left alone.)
+func seedWatchScanAtVersion(t *testing.T, version string) (scanPath, dir string) {
+	t.Helper()
+	scanPath, dir = seedWatchScan(t)
+	raw, err := os.ReadFile(scanPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := `"registry_version": "2.0.1"`
+	if !strings.Contains(string(raw), old) {
+		t.Fatalf("seedWatchScanAtVersion: baseline has no %s field", old)
+	}
+	writeFile(t, scanPath, strings.Replace(string(raw), old, `"registry_version": "`+version+`"`, 1))
+	return scanPath, dir
+}
+
 // rewriteStoreHash recomputes feed-state.json's hash to match the
 // current registry.yaml bytes — what an attacker with state-write
 // access does after editing the registry in place.
@@ -1647,5 +1687,227 @@ func TestWatchClearedFeedErrorWarns(t *testing.T) {
 		if a.Type == watch.AlertFeedVerificationFail && !strings.Contains(a.Source, "recorded in watch-state.json") {
 			t.Errorf("re-raised feed-error source = %q, want it to cite the history record", a.Source)
 		}
+	}
+}
+
+func TestWatchRegistryRecordedStateCrossChecked(t *testing.T) {
+	// B1 (review r6, scenario B6): a state recorded via explicit
+	// --registry must not be the sole basis for "no alerts" when
+	// the active registry comes from the signed store. Forging
+	// last-registry.yaml (2.0.2 algorithms, version edited back
+	// to 2.0.1, feed: stripped) AND feed_hash makes the main diff
+	// empty while a real weakening is current — the state version
+	// equals the scan's, so the version-claim backstop never
+	// fires. The cross-check re-derives the transition from the
+	// embedded registry (the registry the scan was scored under)
+	// and re-raises the alert it warranted.
+	isolateHome(t)
+	scan, dir := seedWatchScan(t)
+	yaml201 := loadEmbeddedYAML(t)
+	yaml202 := bumpVersion(yaml201, "2.0.2")
+	yaml202 = downgradeEntry(t, yaml202, "ML-KEM-768", "watch", "medium")
+	yaml202 = withFeedManifest(t, yaml202, "2.0.2", "2026-12-03", "2.0.1", sha256HexOf(yaml201))
+	store202, pub202, _ := writeStore(t, yaml202)
+	key202 := writeKeyFile(t, pub202)
+
+	// Baseline via explicit --registry (2.0.1, plain file): the
+	// state records source "registry".
+	reg201Path := filepath.Join(dir, "reg-2.0.1.yaml")
+	writeFile(t, reg201Path, yaml201)
+	code, _, errOut := capture(t, func() int { return runWatch([]string{"--scan", scan, "--registry", reg201Path}) })
+	if code != 0 {
+		t.Fatalf("baseline exit = %d, want 0: %s", code, errOut)
+	}
+	st := readWatchState(t, dir)
+	if st.RegistrySource != "registry" {
+		t.Fatalf("baseline source = %q, want \"registry\"", st.RegistrySource)
+	}
+
+	// Forge the recorded registry: 2.0.2 algorithms, version
+	// edited back to 2.0.1, no feed block — plus the matching
+	// forged feed_hash.
+	forged := bumpVersion(yaml201, "2.0.2")
+	forged = downgradeEntry(t, forged, "ML-KEM-768", "watch", "medium")
+	forged = strings.Replace(forged, `version: "2.0.2"`, `version: "2.0.1"`, 1)
+	writeFile(t, filepath.Join(dir, "last-registry.yaml"), forged)
+	rewriteWatchState(t, dir, func(st *watch.WatchState) {
+		st.FeedHash = feedHashOf(t, forged)
+	})
+	code, out, errOut := capture(t, func() int { return runWatch([]string{"--scan", scan, "--store", store202, "--verify-key", key202}) })
+	if code != 1 {
+		t.Fatalf("forged run exit = %d, want 1 (re-raised alert): %s", code, errOut)
+	}
+	mustContain(t, out, "status-change", "forged-run stdout")
+	mustContain(t, errOut, "was never raised", "forged-run stderr")
+	// m2: the re-raised alert prints its real description, not
+	// an empty one — the main diff is empty, so the description
+	// comes from the alert itself.
+	mustContain(t, out, "status approved -> watch", "forged-run stdout")
+	mustContain(t, out, "confidence high -> medium", "forged-run stdout")
+	af := readAlerts(t, dir)
+	if len(af.Alerts) != 1 || af.Alerts[0].Type != watch.AlertStatusChange {
+		t.Fatalf("alerts.json = %+v, want 1 status-change alert", af.Alerts)
+	}
+	st = readWatchState(t, dir)
+	if st.RegistryVersion != "2.0.2" || st.RegistrySource != "store" {
+		t.Errorf("state = %q/%q, want 2.0.2/store", st.RegistryVersion, st.RegistrySource)
+	}
+}
+
+func TestWatchPartialTransitionWarns(t *testing.T) {
+	// B2 (review r6, scenario B8): a downgrade-then-revert feed
+	// history must not be laundered by a clean suffix. The scan
+	// is at 2.0.0, the feed went 2.0.0 -> 2.0.1d (ML-KEM-768
+	// downgraded) -> 2.0.2c (restored), and the state is forged
+	// to claim 2.0.2 with the real 2.0.2c bytes. The suffix check
+	// (embedded 2.0.1 -> 2.0.2c) is clean, but the prefix
+	// (2.0.0 -> 2.0.1) was never checked from signed material:
+	// the run must warn loudly naming the unchecked span, and
+	// must not report a bare "no alerts" for it. The control
+	// proves the downgrade is real: the honest 2.0.0 -> 2.0.1d
+	// step alerts.
+	isolateHome(t)
+	scan, _ := seedWatchScanAtVersion(t, "2.0.0")
+
+	yaml200 := bumpVersion(loadEmbeddedYAML(t), "2.0.0")
+	yaml201d := downgradeEntry(t, bumpVersion(loadEmbeddedYAML(t), "2.0.1"), "ML-KEM-768", "watch", "medium")
+	yaml201d = withFeedManifest(t, yaml201d, "2.0.1", "2026-12-03", "2.0.0", sha256HexOf(yaml200))
+	yaml202c := bumpVersion(loadEmbeddedYAML(t), "2.0.2")
+	yaml202c = withFeedManifest(t, yaml202c, "2.0.2", "2026-12-03", "2.0.1", sha256HexOf(yaml201d))
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := t.TempDir()
+	keyFile := writeKeyFile(t, pub)
+
+	// Control: baseline under 2.0.0, then the honest 2.0.0 ->
+	// 2.0.1d step alerts (exit 1, status-change).
+	installFeed(t, store, pub, priv, yaml200)
+	code, _, errOut := capture(t, func() int { return runWatch([]string{"--scan", scan, "--store", store, "--verify-key", keyFile}) })
+	if code != 0 {
+		t.Fatalf("control baseline exit = %d, want 0: %s", code, errOut)
+	}
+	installFeed(t, store, pub, priv, yaml201d)
+	code, out, errOut := capture(t, func() int { return runWatch([]string{"--scan", scan, "--store", store, "--verify-key", keyFile}) })
+	if code != 1 {
+		t.Fatalf("control downgrade exit = %d, want 1 (alert): %s", code, errOut)
+	}
+	mustContain(t, out, "status-change", "control stdout")
+
+	// Repro: install the restored 2.0.2c feed, and forge a state
+	// claiming 2.0.2 (real 2.0.2c bytes, matching feed_hash,
+	// empty history) in a separate state dir.
+	installFeed(t, store, pub, priv, yaml202c)
+	forgedDir := t.TempDir()
+	writeFile(t, filepath.Join(forgedDir, "last-registry.yaml"), yaml202c)
+	forgedState := watch.WatchState{
+		RegistryVersion: "2.0.2",
+		RegistrySource:  "store",
+		FeedHash:        feedHashOf(t, yaml202c),
+		AgilityTotal:    40,
+		AlertHistory:    []watch.AlertHistoryEntry{},
+	}
+	outBytes, err := json.MarshalIndent(forgedState, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(forgedDir, "watch-state.json"), string(outBytes))
+	code, out, errOut = capture(t, func() int {
+		return runWatch([]string{"--scan", scan, "--store", store, "--verify-key", keyFile, "--state", forgedDir})
+	})
+	if code != 0 {
+		t.Fatalf("forged-state run exit = %d, want 0 (clean suffix, warned): %s", code, errOut)
+	}
+	// The loud warning names the unchecked prefix step.
+	mustContain(t, errOut, "only partially verified", "forged-state stderr")
+	mustContain(t, errOut, "2.0.0 -> 2.0.1", "forged-state stderr")
+	// The "no alerts" claim is scoped to the verified suffix
+	// step, never a bare "no alerts" for the whole transition.
+	mustContain(t, out, "no alerts in the verified step 2.0.1 -> 2.0.2", "forged-state stdout")
+	if strings.Contains(out, ": no alerts;") {
+		t.Errorf("forged-state stdout reports a bare \"no alerts\": %s", out)
+	}
+	// The forged state persists unchanged (nothing was raised,
+	// nothing was advanced): a future run repeats the warning.
+	st := readWatchState(t, forgedDir)
+	if st.RegistryVersion != "2.0.2" {
+		t.Errorf("forged state version = %q, want 2.0.2", st.RegistryVersion)
+	}
+}
+
+func TestWatchMismatchWarningOnce(t *testing.T) {
+	// m1 (review r6): the history/alerts.json mismatch warning
+	// prints exactly once on a run about to report "no alerts".
+	// The trigger is residual (c): the scan was re-scored past
+	// the recorded transition, so the transition cannot be
+	// re-derived — the history records an alert for the current
+	// version that alerts.json does not hold, and the tool warns
+	// rather than re-raising what it cannot recompute.
+	isolateHome(t)
+	scan, dir := seedWatchScan(t)
+	yaml := bumpVersion(loadEmbeddedYAML(t), "2.0.2")
+	yaml = downgradeEntry(t, yaml, "ML-KEM-768", "watch", "medium")
+	store, pub, _ := writeStore(t, yaml)
+	keyFile := writeKeyFile(t, pub)
+	code, _, errOut := capture(t, func() int { return runWatch([]string{"--scan", scan, "--store", store, "--verify-key", keyFile}) })
+	if code != 1 {
+		t.Fatalf("first run exit = %d, want 1 (alert): %s", code, errOut)
+	}
+	// Re-score the scan past the recorded transition (2.0.1 ->
+	// 2.0.3) and truncate alerts.json to a valid empty set.
+	raw, err := os.ReadFile(scan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, scan, strings.Replace(string(raw), `"registry_version": "2.0.1"`, `"registry_version": "2.0.3"`, 1))
+	writeFile(t, filepath.Join(dir, "alerts.json"), `{"registry_version": "2.0.2", "feed_date": "2026-12-03", "alerts": []}`)
+	code, _, errOut = capture(t, func() int { return runWatch([]string{"--scan", scan, "--store", store, "--verify-key", keyFile}) })
+	if code != 0 {
+		t.Fatalf("mismatch run exit = %d, want 0 (warn, no re-raise): %s", code, errOut)
+	}
+	const want = "records 1 alert(s) for registry 2.0.2 that alerts.json does not hold"
+	if n := strings.Count(errOut, want); n != 1 {
+		t.Errorf("mismatch warning printed %d times, want 1: %s", n, errOut)
+	}
+}
+
+func TestWatchReRaisedAlertPrintsDescription(t *testing.T) {
+	// m2 (review r6): a re-raised alert prints its real
+	// description on stdout, not an empty one. The setup is the
+	// judge r4 no-op-path forgery (state forged to 2.0.2 with
+	// the matching feed_hash and recorded registry): the main
+	// diff is empty, so the description must come from the alert
+	// itself — the field moves behind it.
+	isolateHome(t)
+	scan, dir := seedWatchScan(t)
+	yaml201 := loadEmbeddedYAML(t)
+	yaml202 := bumpVersion(yaml201, "2.0.2")
+	yaml202 = downgradeEntry(t, yaml202, "ML-KEM-768", "watch", "medium")
+	yaml202 = withFeedManifest(t, yaml202, "2.0.2", "2026-12-03", "2.0.1", sha256HexOf(yaml201))
+	store201, pub201, _ := writeStore(t, yaml201)
+	store202, pub202, _ := writeStore(t, yaml202)
+	key201 := writeKeyFile(t, pub201)
+	key202 := writeKeyFile(t, pub202)
+	code, _, errOut := capture(t, func() int { return runWatch([]string{"--scan", scan, "--store", store201, "--verify-key", key201}) })
+	if code != 0 {
+		t.Fatalf("baseline exit = %d, want 0: %s", code, errOut)
+	}
+	writeFile(t, filepath.Join(dir, "last-registry.yaml"), yaml202)
+	rewriteWatchState(t, dir, func(st *watch.WatchState) {
+		st.RegistryVersion = "2.0.2"
+		st.FeedHash = feedHashOf(t, yaml202)
+		st.AlertHistory = []watch.AlertHistoryEntry{}
+	})
+	code, out, errOut := capture(t, func() int { return runWatch([]string{"--scan", scan, "--store", store202, "--verify-key", key202}) })
+	if code != 1 {
+		t.Fatalf("forged-state run exit = %d, want 1 (re-raised alert): %s", code, errOut)
+	}
+	mustContain(t, out, "status-change", "forged-state stdout")
+	mustContain(t, out, "status approved -> watch", "forged-state stdout")
+	mustContain(t, out, "confidence high -> medium", "forged-state stdout")
+	if strings.Contains(out, "):; agility") {
+		t.Errorf("forged-state stdout has an empty description: %s", out)
 	}
 }
