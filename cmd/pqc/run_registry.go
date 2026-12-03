@@ -13,10 +13,10 @@ import (
 	"github.com/tamtunnel/pqc-scan/internal/registry"
 )
 
-// runRegistry implements `pqc registry update` (v1.1 watch). It is
-// NOT wired into main.go's switch/usage — the coordinator wires it
-// in. Contract for the wiring: runRegistry receives args[1:] of the
-// top-level command, i.e. everything after "registry".
+// runRegistry implements `pqc registry update` (v1.1 watch). Wired
+// into main.go's switch (case "registry"). runRegistry receives
+// args[1:] of the top-level command, i.e. everything after
+// "registry".
 //
 //	pqc registry update <path-or-url> [--store dir] [--verify-key file] [--allow-feed-gap]
 //

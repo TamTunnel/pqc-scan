@@ -456,12 +456,13 @@ func TestWatchW13DeletedStateReAlerts(t *testing.T) {
 	if len(af.Alerts) != 1 || af.Alerts[0].Type != watch.AlertStatusChange {
 		t.Fatalf("post-delete alerts = %+v", af.Alerts)
 	}
-	// A corrupt state file is the same fail-safe direction — but
-	// only when the recorded registry is gone too: with
-	// last-registry.yaml intact and the same registry active, the
-	// diff is genuinely empty. So corrupt the state AND drop the
-	// recorded registry, then re-run: the old side is reconstructed
-	// from the embedded registry and the downgrade re-alerts.
+	// A corrupt state file is the same fail-safe direction: the old
+	// side is reconstructed from the stored scan's registry version
+	// (last-registry.yaml is untrusted when state is damaged, B1)
+	// and the downgrade re-alerts. Corrupting the state file alone
+	// (recorded registry intact) is covered by
+	// TestWatchPartialStateDeletionReAlerts; here the recorded
+	// registry is dropped too, the combined-damage case.
 	writeFile(t, filepath.Join(stateDir, "watch-state.json"), "{corrupt")
 	if err := os.Remove(filepath.Join(stateDir, "last-registry.yaml")); err != nil {
 		t.Fatal(err)
@@ -471,6 +472,63 @@ func TestWatchW13DeletedStateReAlerts(t *testing.T) {
 		t.Fatalf("corrupt-state run exit = %d, want 1 (re-alert): %s %s", code, out, errOut)
 	}
 	mustContain(t, errOut, "missing or corrupt", "corrupt-state stderr")
+}
+
+// TestWatchPartialStateDeletionReAlerts (B1): deleting or corrupting
+// ONLY watch-state.json — last-registry.yaml intact — must re-alert
+// from scratch, never report "no alerts" and never clear the alert
+// record. The old side is resolved from the stored scan's registry
+// version, not from the surviving last-registry.yaml, which is
+// untrusted once state is damaged.
+func TestWatchPartialStateDeletionReAlerts(t *testing.T) {
+	isolateHome(t)
+	scan, dir := seedWatchScan(t)
+	stateDir := filepath.Join(dir, "watch-state")
+	yaml := bumpVersion(loadEmbeddedYAML(t), "2.0.2")
+	yaml = downgradeEntry(t, yaml, "ML-KEM-768", "watch", "medium")
+	regFile := filepath.Join(dir, "registry-2.0.2.yaml")
+	writeFile(t, regFile, yaml)
+	run := func() (int, string, string) {
+		return capture(t, func() int { return runWatch([]string{"--scan", scan, "--state", stateDir, "--registry", regFile}) })
+	}
+	// First run raises the downgrade alert.
+	if code, out, errOut := run(); code != 1 {
+		t.Fatalf("first run exit = %d, want 1: %s %s", code, out, errOut)
+	}
+	if af := readAlerts(t, stateDir); len(af.Alerts) != 1 {
+		t.Fatalf("first run alerts = %d, want 1", len(af.Alerts))
+	}
+	// Delete ONLY watch-state.json (last-registry.yaml survives):
+	// the run must re-alert, not report "no alerts".
+	if err := os.Remove(filepath.Join(stateDir, "watch-state.json")); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := run()
+	if code != 1 {
+		t.Fatalf("partial-delete run exit = %d, want 1 (re-alert): %s %s", code, out, errOut)
+	}
+	mustContain(t, out, "ML-KEM-768", "partial-delete stdout")
+	mustContain(t, errOut, "missing or corrupt", "partial-delete stderr")
+	af := readAlerts(t, stateDir)
+	if len(af.Alerts) != 1 || af.Alerts[0].Type != watch.AlertStatusChange {
+		t.Fatalf("partial-delete alerts = %+v, want the re-raised status-change", af.Alerts)
+	}
+	if st := readWatchState(t, stateDir); len(st.AlertHistory) != 1 {
+		t.Fatalf("partial-delete history = %d entries, want 1", len(st.AlertHistory))
+	}
+	// Corrupt ONLY watch-state.json (last-registry.yaml survives):
+	// the same fail-safe direction.
+	writeFile(t, filepath.Join(stateDir, "watch-state.json"), "{corrupt")
+	code, out, errOut = run()
+	if code != 1 {
+		t.Fatalf("corrupt-state run exit = %d, want 1 (re-alert): %s %s", code, out, errOut)
+	}
+	mustContain(t, out, "ML-KEM-768", "corrupt-state stdout")
+	mustContain(t, errOut, "missing or corrupt", "corrupt-state stderr")
+	af = readAlerts(t, stateDir)
+	if len(af.Alerts) != 1 || af.Alerts[0].Type != watch.AlertStatusChange {
+		t.Fatalf("corrupt-state alerts = %+v, want the re-raised status-change", af.Alerts)
+	}
 }
 
 // TestWatchFirstRunBaseline: the first run establishes a baseline
@@ -654,6 +712,10 @@ func TestWatchFeedVerificationFailed(t *testing.T) {
 	if feedAlert.RegistryVersion == "" || feedAlert.Source == "" || feedAlert.Date == "" || feedAlert.FeedDate == "" {
 		t.Errorf("feed alert missing provenance: %+v", feedAlert)
 	}
+	// m2: the source cites the failing check verbatim — a
+	// verification failure has no confidence source, so the check
+	// that failed IS its provenance.
+	mustContain(t, feedAlert.Source, "check 1 (signature)", "feed alert source")
 	mustContain(t, out, "feed-verification-failed", "feed-error stdout")
 	st := readWatchState(t, dir)
 	if len(st.AlertHistory) != 2 {

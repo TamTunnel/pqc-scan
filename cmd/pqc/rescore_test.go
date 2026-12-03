@@ -539,14 +539,16 @@ func TestRescoreStoreRegistry(t *testing.T) {
 	scanPath, _ := writeBaselineScan(t, dir)
 
 	// Store holding the downgraded registry: it wins over embedded.
-	storeDir := filepath.Join(dir, "store")
-	if err := os.MkdirAll(storeDir, 0o755); err != nil {
+	// A real store (registry.yaml + feed-state.json with the matching
+	// hash, as `pqc registry update` installs it) — a registry.yaml
+	// on its own is an inconsistent store and is refused (B2).
+	tmp := t.TempDir()
+	regPath := downgradedMLKEM768Registry(t, tmp)
+	yaml, err := os.ReadFile(regPath)
+	if err != nil {
 		t.Fatal(err)
 	}
-	regPath := downgradedMLKEM768Registry(t, storeDir)
-	if got := filepath.Base(regPath); got != "registry.yaml" {
-		t.Fatalf("downgraded registry must be named registry.yaml in the store, got %s", got)
-	}
+	storeDir := writeStore(t, string(yaml), "", "2026-12-03", "")
 	outDir := filepath.Join(dir, "out")
 	code, out, errOut := capture(t, func() int {
 		return runRescore([]string{"--scan", scanPath, "--store", storeDir, "--out", outDir})
@@ -580,6 +582,53 @@ func TestRescoreStoreRegistry(t *testing.T) {
 	}
 	if !strings.Contains(out, "embedded") {
 		t.Errorf("rescore stdout should record the embedded source: %q", out)
+	}
+}
+
+// TestRescoreTamperedStoreRegistryRefused (B2): a store registry
+// edited in place after install — hash no longer matching
+// feed-state.json — is refused loudly, never silently re-scored
+// against. The reviewer's repro: install the downgraded 2.0.2 feed,
+// restore ML-KEM-768 to approved/high in place, rescore must fail
+// while the same store's hash still matches nothing.
+func TestRescoreTamperedStoreRegistryRefused(t *testing.T) {
+	dir := t.TempDir()
+	scanPath, _ := writeBaselineScan(t, dir)
+
+	tmp := t.TempDir()
+	regPath := downgradedMLKEM768Registry(t, tmp)
+	yaml, err := os.ReadFile(regPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	storeDir := writeStore(t, string(yaml), "", "2026-12-03", "")
+
+	// Sanity: the untampered store rescores fine.
+	outDir := filepath.Join(dir, "out-good")
+	code, _, errOut := capture(t, func() int {
+		return runRescore([]string{"--scan", scanPath, "--store", storeDir, "--out", outDir})
+	})
+	if code != 0 {
+		t.Fatalf("rescore against the good store exit = %d: %s", code, errOut)
+	}
+
+	// Tamper: restore ML-KEM-768 to approved/high in place, version
+	// unchanged, feed-state.json untouched — exactly the reviewer's
+	// repro. The installed file is now the embedded registry with
+	// only its version bumped to 2.0.2.
+	restored := bumpVersion(loadEmbeddedYAML(t), "2.0.2")
+	writeFile(t, filepath.Join(storeDir, "registry.yaml"), restored)
+
+	outDir2 := filepath.Join(dir, "out-tampered")
+	code, _, errOut = capture(t, func() int {
+		return runRescore([]string{"--scan", scanPath, "--store", storeDir, "--out", outDir2})
+	})
+	if code != 1 {
+		t.Fatalf("rescore against the tampered store exit = %d, want 1", code)
+	}
+	mustContain(t, errOut, "store inconsistent", "tampered-store stderr")
+	if _, err := os.Stat(filepath.Join(outDir2, "scan.json")); !os.IsNotExist(err) {
+		t.Errorf("rescore wrote outputs against a tampered store")
 	}
 }
 

@@ -11,13 +11,15 @@
 #
 # State: ./pqc-watch-state persists across runs via actions/cache, so
 # the watch de-duplicates (one alert per registry version + affected
-# set) instead of alerting forever. If the cache is ever lost, the
-# watch re-establishes its baseline from the embedded registry and
-# re-alerts from scratch (safe direction — it never reports "nothing
-# moved" from an empty state). The registry is the one built into the
-# binary from internal/registry/algorithms.yaml at HEAD; a feed
-# installed with `pqc registry update` would replace it via the store,
-# which this workflow does not use.
+# set) instead of alerting forever. If the cache is ever lost or
+# partially lost, the watch treats the missing state as untrusted: it
+# re-derives alerts from the stored scan's registry version and
+# re-alerts from scratch, or fails loudly if the old registry cannot
+# be reconstructed — it never reports "nothing moved" from an empty
+# or partial state. The registry is the one built into the binary
+# from internal/registry/algorithms.yaml at HEAD; a feed installed
+# with `pqc registry update` would replace it via the store, which
+# this workflow does not use.
 #
 # On an alert the job fails and alerts.json is uploaded as an artifact.
 # A run with no alert passes. The rescore diff is always uploaded so a
