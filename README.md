@@ -189,6 +189,20 @@ scan was scored under, else when it is the previous feed's registry
 both artifacts; a transition whose old registry is not available
 from signed material is refused loudly (delete the state directory
 to re-establish a baseline, or re-scan under the current registry).
+The scan's claimed registry version is verified before it is used
+as the "from" side of that transition: the stored findings are
+re-scored under the trusted registries at the claimed version (the
+active registry, the embedded registry, or a recorded registry
+bound to the signed chain — never an unbound recorded registry,
+which may itself be the forgery) and the stored plan (including
+its own version stamp), Mosca, agility and findings must match
+the re-score under at least one of them, using the scan's own
+Mosca flags — a scan whose version was edited is refused loudly
+instead of letting the run conclude there is no unchecked span.
+A scan whose derived content is identical to a genuine scan under
+its claimed version cannot be distinguished from one (the scan
+file carries no signature or timestamp); the check binds the claim
+to the strongest evidence the file itself holds.
 The same verification runs as a cross-check when the recorded old
 registry is not bound to the signed chain — a registry recorded
 from an explicit `--registry` file, or one the active feed does not
@@ -208,10 +222,12 @@ the most recent step of the transition can be verified from signed
 material, and the unchecked prefix step is raised as a first-class
 **verification-gap** alert (exit 1, in `alerts.json`, severity
 Action) — it repeats on every run until the user re-scans under the
-current registry or deletes the state, and it states whether the
-unchecked span has any alert on record in the alert history, so the
-honest case (the weakening was already raised) is distinguishable
-from the forged case (it never was). A warning alone could not do
+current registry — deleting the state does not clear it: the next
+run refuses loudly (no prior registry state to compare against)
+until a baseline is re-established with `--registry` — and it
+states whether the unchecked span has any alert on record in the
+alert history, so the honest case (the weakening was already
+raised) is distinguishable from the forged case (it never was). A warning alone could not do
 that: its text is identical in both cases, and an exit-code-only
 pipeline never reads it. The honest lagging-scan flow therefore
 exits 1 with the gap alert until re-scanned — the verified suffix
@@ -235,7 +251,9 @@ downgrade in the unverified prefix (between the scan's version and
 the previous feed) cannot be checked, because only the previous
 feed's hash, not its bytes, survives — so the run raises the
 verification-gap alert above (exit 1, in `alerts.json`, persistent
-until re-scan or state deletion), naming the unchecked prefix step
+until re-scan under the current registry — deleting the state does
+not clear it; the next run refuses loudly until a baseline is
+re-established with `--registry`), naming the unchecked prefix step
 and whether any alert is on record for it, and the "no alerts"
 output for the verified suffix is printed alongside it, never as a
 bare "no alerts" for the whole transition (re-scan under the

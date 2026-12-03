@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -210,25 +211,33 @@ func installFeed(t *testing.T, store string, pub ed25519.PublicKey, priv ed25519
 	}
 }
 
-// seedWatchScanAtVersion copies the committed baseline.json into a
-// temp dir as scan.json with its top-level registry_version
-// rewritten to version. The findings are the baseline's (they are
-// the input the watch re-scores); only the recorded version
-// changes, which is the metadata the transition logic reads.
-// (The second "registry_version" in the file is the nested agility
-// record's and is left alone.)
-func seedWatchScanAtVersion(t *testing.T, version string) (scanPath, dir string) {
+// rewriteScanVersionAll rewrites every "registry_version" value in
+// a scan JSON (the top-level claim and the plan's own stamp) to
+// version — what a real re-scan produces. A re-scan rebuilds the
+// plan under the new registry, so both strings move together;
+// rewriting only the top-level claim is exactly the forged scan
+// the scan-version check refuses (judge r6 P2), not a re-scan.
+func rewriteScanVersionAll(t *testing.T, scanPath, version string) {
 	t.Helper()
-	scanPath, dir = seedWatchScan(t)
 	raw, err := os.ReadFile(scanPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	old := `"registry_version": "2.0.1"`
-	if !strings.Contains(string(raw), old) {
-		t.Fatalf("seedWatchScanAtVersion: baseline has no %s field", old)
-	}
-	writeFile(t, scanPath, strings.Replace(string(raw), old, `"registry_version": "`+version+`"`, 1))
+	re := regexp.MustCompile(`"registry_version": "[^"]*"`)
+	writeFile(t, scanPath, re.ReplaceAllString(string(raw), `"registry_version": "`+version+`"`))
+}
+
+// seedWatchScanAtVersion copies the committed baseline.json into a
+// temp dir as scan.json with its registry_version rewritten to
+// version — both the top-level claim and the plan's stamp, as a
+// real scan scored under that version would carry them. The
+// findings are the baseline's (they are the input the watch
+// re-scores); only the recorded version changes, which is the
+// metadata the transition logic reads.
+func seedWatchScanAtVersion(t *testing.T, version string) (scanPath, dir string) {
+	t.Helper()
+	scanPath, dir = seedWatchScan(t)
+	rewriteScanVersionAll(t, scanPath, version)
 	return scanPath, dir
 }
 
@@ -2062,13 +2071,12 @@ func TestWatchVerificationGapClearsOnRescan(t *testing.T) {
 	}
 	mustContain(t, out, "verification-gap", "gap run stdout")
 
-	// Re-scan under the current registry (simulated by rewriting
-	// the scan's registry_version to 2.0.2).
-	raw, rerr := os.ReadFile(scan)
-	if rerr != nil {
-		t.Fatal(rerr)
-	}
-	writeFile(t, scan, strings.Replace(string(raw), `"registry_version": "2.0.0"`, `"registry_version": "2.0.2"`, 1))
+	// Re-scan under the current registry: rewrite BOTH version
+	// strings (top-level claim and plan stamp), as a real re-scan
+	// would — rewriting only the top-level claim is exactly the
+	// forged scan the scan-version check (judge r6 P2) refuses,
+	// not a re-scan.
+	rewriteScanVersionAll(t, scan, "2.0.2")
 	code, out, errOut = capture(t, func() int {
 		return runWatch([]string{"--scan", scan, "--store", mainStore, "--verify-key", keyFile, "--state", forgedDir})
 	})
@@ -2102,6 +2110,276 @@ func TestWatchVerificationGapClearsOnRescan(t *testing.T) {
 		t.Errorf("settled run warns of a history/alerts.json mismatch for the resolved gap alert: %s", errOut)
 	}
 	mustContain(t, out, "no alerts", "settled stdout")
+}
+
+func TestWatchForgedScanVersionRefused(t *testing.T) {
+	// P2 (judge r6): the judge's exact repro — a scan scored
+	// under 2.0.0 with its top-level registry_version edited to
+	// 2.0.2 (the plan's stamp still says 2.0.0), against an
+	// honest state at 2.0.1 and a signed 2.0.2c feed. Before the
+	// fix this exited 0 "no alerts" with the real weakening
+	// never raised; after the fix it must exit 1 with a loud
+	// refusal naming the mismatch, and the state must not
+	// advance. The faithful re-scan (both version strings
+	// rewritten, as a real re-scan produces) must still clear
+	// with exit 0, and the true 2.0.0 scan must still exit 1
+	// with the gap alert — the check refuses forgeries, not
+	// lagging scans.
+	isolateHome(t)
+
+	yaml201 := bumpVersion(loadEmbeddedYAML(t), "2.0.1")
+	yaml202c := bumpVersion(loadEmbeddedYAML(t), "2.0.2")
+	yaml202c = withFeedManifest(t, yaml202c, "2.0.2", "2026-12-03", "2.0.1", sha256HexOf(yaml201))
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyFile := writeKeyFile(t, pub)
+
+	// Honest state at 2.0.1, from a scratch baseline (as in
+	// TestWatchVerificationGapAlert).
+	scan, _ := seedWatchScan(t)
+	scratchStore := t.TempDir()
+	installFeed(t, scratchStore, pub, priv, yaml201)
+	scratchDir := t.TempDir()
+	code, _, errOut := capture(t, func() int {
+		return runWatch([]string{"--scan", scan, "--store", scratchStore, "--verify-key", keyFile, "--state", scratchDir})
+	})
+	if code != 0 {
+		t.Fatalf("scratch baseline exit = %d, want 0: %s", code, errOut)
+	}
+	forgedDir := t.TempDir()
+	for _, name := range []string{"watch-state.json", "last-registry.yaml"} {
+		raw, rerr := os.ReadFile(filepath.Join(scratchDir, name))
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		writeFile(t, filepath.Join(forgedDir, name), string(raw))
+	}
+	// The scan is really from 2.0.0 (both version strings).
+	rewriteScanVersionAll(t, scan, "2.0.0")
+
+	mainStore := t.TempDir()
+	installFeed(t, mainStore, pub, priv, yaml202c)
+
+	// --- Forged scan: top-level claim edited to the active
+	// version, plan stamp left at 2.0.0. ---
+	raw, rerr := os.ReadFile(scan)
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	writeFile(t, scan, strings.Replace(string(raw), `"registry_version": "2.0.0"`, `"registry_version": "2.0.2"`, 1))
+	code, out, errOut := capture(t, func() int {
+		return runWatch([]string{"--scan", scan, "--store", mainStore, "--verify-key", keyFile, "--state", forgedDir})
+	})
+	if code != 1 {
+		t.Fatalf("forged scan exit = %d, want 1 (refusal): %s", code, out)
+	}
+	mustContain(t, errOut, "claims registry version 2.0.2 but its plan was built under registry 2.0.0", "forged scan stderr")
+	mustContain(t, errOut, "re-scan under the current registry", "forged scan stderr")
+	// The refusal happens before any state write: the state
+	// must still be at 2.0.1 and no alerts.json may appear.
+	st := readWatchState(t, forgedDir)
+	if st.RegistryVersion != "2.0.1" {
+		t.Errorf("forged run advanced the state to %q, want 2.0.1", st.RegistryVersion)
+	}
+	if _, err := os.Stat(filepath.Join(forgedDir, "alerts.json")); err == nil {
+		t.Errorf("forged run wrote alerts.json — a refused run must not write alerts")
+	}
+
+	// --- Faithful re-scan: both version strings at 2.0.2
+	// (a real re-scan rebuilds the plan, so the stamp moves
+	// with the claim) — must exit 0 with no alerts. ---
+	rewriteScanVersionAll(t, scan, "2.0.2")
+	code, out, errOut = capture(t, func() int {
+		return runWatch([]string{"--scan", scan, "--store", mainStore, "--verify-key", keyFile, "--state", forgedDir})
+	})
+	if code != 0 {
+		t.Fatalf("faithful re-scan exit = %d, want 0: %s", code, errOut)
+	}
+	mustContain(t, out, "no alerts", "faithful re-scan stdout")
+	st = readWatchState(t, forgedDir)
+	if st.RegistryVersion != "2.0.2" {
+		t.Errorf("faithful re-scan state = %q, want 2.0.2", st.RegistryVersion)
+	}
+
+	// --- The same check with different watch flags: the
+	// content check uses the scan's own Mosca flags, so a
+	// genuine scan checked with --lifetime/--migration
+	// different from the scan's must not be refused. ---
+	code, out, errOut = capture(t, func() int {
+		return runWatch([]string{"--scan", scan, "--store", mainStore, "--verify-key", keyFile, "--state", forgedDir, "--lifetime", "20", "--migration", "5"})
+	})
+	if code != 0 {
+		t.Fatalf("different-flags run exit = %d, want 0: %s", code, errOut)
+	}
+	mustContain(t, out, "no alerts", "different-flags stdout")
+
+	// --- True-scan control: the honest 2.0.0 scan against a
+	// fresh honest state at 2.0.1 still exits 1 with the gap
+	// alert (the check refuses forgeries, not lagging scans). ---
+	controlDir := t.TempDir()
+	for _, name := range []string{"watch-state.json", "last-registry.yaml"} {
+		raw, rerr := os.ReadFile(filepath.Join(scratchDir, name))
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		writeFile(t, filepath.Join(controlDir, name), string(raw))
+	}
+	rewriteScanVersionAll(t, scan, "2.0.0")
+	code, out, errOut = capture(t, func() int {
+		return runWatch([]string{"--scan", scan, "--store", mainStore, "--verify-key", keyFile, "--state", controlDir})
+	})
+	if code != 1 {
+		t.Fatalf("true-scan control exit = %d, want 1 (gap alert): %s", code, errOut)
+	}
+	mustContain(t, out, "verification-gap", "true-scan control stdout")
+}
+
+func TestWatchForgedScanVersionAtStateRefused(t *testing.T) {
+	// P2 (judge r6), the other claim values: the scan's version
+	// is also load-bearing when it equals the state's recorded
+	// version (the run concludes the recorded transition needs
+	// no re-derivation from an older side) and when it equals
+	// the embedded version while the state is ahead (the run
+	// takes the embedded registry as the old side). A forged
+	// claim at either value must be refused by the same content
+	// check, not silently trusted.
+	isolateHome(t)
+
+	yaml201 := bumpVersion(loadEmbeddedYAML(t), "2.0.1")
+	yaml202c := bumpVersion(loadEmbeddedYAML(t), "2.0.2")
+	yaml202c = withFeedManifest(t, yaml202c, "2.0.2", "2026-12-03", "2.0.1", sha256HexOf(yaml201))
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyFile := writeKeyFile(t, pub)
+
+	scan, _ := seedWatchScan(t)
+	scratchStore := t.TempDir()
+	installFeed(t, scratchStore, pub, priv, yaml201)
+	scratchDir := t.TempDir()
+	code, _, errOut := capture(t, func() int {
+		return runWatch([]string{"--scan", scan, "--store", scratchStore, "--verify-key", keyFile, "--state", scratchDir})
+	})
+	if code != 0 {
+		t.Fatalf("scratch baseline exit = %d, want 0: %s", code, errOut)
+	}
+	forgedDir := t.TempDir()
+	for _, name := range []string{"watch-state.json", "last-registry.yaml"} {
+		raw, rerr := os.ReadFile(filepath.Join(scratchDir, name))
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		writeFile(t, filepath.Join(forgedDir, name), string(raw))
+	}
+	// The scan is really from 2.0.0 (both version strings).
+	rewriteScanVersionAll(t, scan, "2.0.0")
+
+	mainStore := t.TempDir()
+	installFeed(t, mainStore, pub, priv, yaml202c)
+
+	// --- Forged claim == state version (2.0.1): top-level
+	// claim edited to 2.0.1, plan stamp left at 2.0.0. ---
+	raw, rerr := os.ReadFile(scan)
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	writeFile(t, scan, strings.Replace(string(raw), `"registry_version": "2.0.0"`, `"registry_version": "2.0.1"`, 1))
+	code, _, errOut = capture(t, func() int {
+		return runWatch([]string{"--scan", scan, "--store", mainStore, "--verify-key", keyFile, "--state", forgedDir})
+	})
+	if code != 1 {
+		t.Fatalf("forged claim==state exit = %d, want 1 (refusal)", code)
+	}
+	mustContain(t, errOut, "claims registry version 2.0.1 but its plan was built under registry 2.0.0", "forged claim==state stderr")
+	st := readWatchState(t, forgedDir)
+	if st.RegistryVersion != "2.0.1" {
+		t.Errorf("forged claim==state run advanced the state to %q, want 2.0.1", st.RegistryVersion)
+	}
+
+	// --- Advance the state to 2.0.2 with a faithful re-scan,
+	// then forge a claim == embedded version (2.0.1). ---
+	rewriteScanVersionAll(t, scan, "2.0.2")
+	code, _, errOut = capture(t, func() int {
+		return runWatch([]string{"--scan", scan, "--store", mainStore, "--verify-key", keyFile, "--state", forgedDir})
+	})
+	if code != 0 {
+		t.Fatalf("faithful re-scan exit = %d, want 0: %s", code, errOut)
+	}
+	// Back to the real 2.0.0 scan, then forge only the
+	// top-level claim to the embedded version 2.0.1.
+	rewriteScanVersionAll(t, scan, "2.0.0")
+	raw, rerr = os.ReadFile(scan)
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	writeFile(t, scan, strings.Replace(string(raw), `"registry_version": "2.0.0"`, `"registry_version": "2.0.1"`, 1))
+	code, _, errOut = capture(t, func() int {
+		return runWatch([]string{"--scan", scan, "--store", mainStore, "--verify-key", keyFile, "--state", forgedDir})
+	})
+	if code != 1 {
+		t.Fatalf("forged claim==embedded exit = %d, want 1 (refusal)", code)
+	}
+	mustContain(t, errOut, "claims registry version 2.0.1 but its plan was built under registry 2.0.0", "forged claim==embedded stderr")
+	st = readWatchState(t, forgedDir)
+	if st.RegistryVersion != "2.0.2" {
+		t.Errorf("forged claim==embedded run moved the state to %q, want 2.0.2", st.RegistryVersion)
+	}
+}
+
+func TestWatchFirstRunForgedScanRefused(t *testing.T) {
+	// P2 (judge r6): the content check runs before the
+	// first-run baseline too — a forged scan must not poison
+	// the baseline the next run would trust. A scan claiming
+	// the active version with a stale plan stamp is refused
+	// and no baseline is written; the genuine scan baselines
+	// with exit 0.
+	isolateHome(t)
+
+	yaml201 := bumpVersion(loadEmbeddedYAML(t), "2.0.1")
+	yaml202 := bumpVersion(loadEmbeddedYAML(t), "2.0.2")
+	yaml202 = withFeedManifest(t, yaml202, "2.0.2", "2026-12-03", "2.0.1", sha256HexOf(yaml201))
+	reg202Path := filepath.Join(t.TempDir(), "reg-2.0.2.yaml")
+	writeFile(t, reg202Path, yaml202)
+
+	// Forged scan: claims 2.0.2, plan stamp still 2.0.1.
+	scan, _ := seedWatchScan(t)
+	raw, err := os.ReadFile(scan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, scan, strings.Replace(string(raw), `"registry_version": "2.0.1"`, `"registry_version": "2.0.2"`, 1))
+	stateDir := t.TempDir()
+	code, _, errOut := capture(t, func() int {
+		return runWatch([]string{"--scan", scan, "--registry", reg202Path, "--state", stateDir})
+	})
+	if code != 1 {
+		t.Fatalf("forged first run exit = %d, want 1 (refusal)", code)
+	}
+	mustContain(t, errOut, "claims registry version 2.0.2 but its plan was built under registry 2.0.1", "forged first run stderr")
+	if _, err := os.Stat(filepath.Join(stateDir, "watch-state.json")); err == nil {
+		t.Errorf("forged first run wrote watch-state.json — a refused run must not establish a baseline")
+	}
+
+	// Positive control: the genuine scan baselines.
+	scan2, _ := seedWatchScan(t)
+	reg201Path := filepath.Join(t.TempDir(), "reg-2.0.1.yaml")
+	writeFile(t, reg201Path, yaml201)
+	stateDir2 := t.TempDir()
+	code, _, errOut = capture(t, func() int {
+		return runWatch([]string{"--scan", scan2, "--registry", reg201Path, "--state", stateDir2})
+	})
+	if code != 0 {
+		t.Fatalf("genuine first run exit = %d, want 0: %s", code, errOut)
+	}
+	st := readWatchState(t, stateDir2)
+	if st.RegistryVersion != "2.0.1" {
+		t.Errorf("genuine first run state = %q, want 2.0.1", st.RegistryVersion)
+	}
 }
 
 func TestWatchRegistryBaselineStoreAdvanceAlerts(t *testing.T) {
