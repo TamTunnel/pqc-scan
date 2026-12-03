@@ -61,20 +61,10 @@ type counts struct {
 	Downgrade          int
 	DowngradeCandidate int
 	HybridOK           int
-	P256CA             int // probed hosts chaining through an ECDSA P-256 CA (v1.2)
-	ChainVerdicts      int // probed hosts with a chain verdict (denominator for P256CA)
-	HighRisk           int // Mosca high-risk findings (lead the board report when > 0)
-	SkippedFiles       int
-	SkippedDirs        int
 }
 
 func countFindings(r model.ScanResult) counts {
-	c := counts{Total: len(r.Findings), Probes: len(r.Probes), SkippedFiles: len(r.SkippedFiles), SkippedDirs: len(r.SkippedDirs)}
-	for _, m := range r.Mosca {
-		if m.Risk == "high" {
-			c.HighRisk++
-		}
-	}
+	c := counts{Total: len(r.Findings), Probes: len(r.Probes)}
 	for _, f := range r.Findings {
 		switch f.Status {
 		case "quantum-vulnerable":
@@ -98,12 +88,6 @@ func countFindings(r model.ScanResult) counts {
 		case "hybrid":
 			c.HybridOK++
 		}
-		if p.ChainStatus == "p256-ca" {
-			c.P256CA++
-		}
-		if p.ChainStatus != "" {
-			c.ChainVerdicts++
-		}
 	}
 	return c
 }
@@ -118,12 +102,6 @@ func exposureSentence(r model.ScanResult) string {
 		}
 		if c.DowngradeCandidate > 0 {
 			s += fmt.Sprintf("; %d of %d probed hosts pick classical when hybrid is offered (hybrid-only verification failed — downgrade candidate)", c.DowngradeCandidate, c.Probes)
-		}
-		if c.P256CA > 0 {
-			s += fmt.Sprintf("; %d of %d probed hosts with a chain verdict chain through an ECDSA P-256 CA", c.P256CA, c.ChainVerdicts)
-			if phrase := distrustPhrase(r); phrase != "" {
-				s += " (" + phrase + ")"
-			}
 		}
 	}
 	s += fmt.Sprintf("; crypto-agility score %d/100.", r.Agility.Total)
@@ -198,74 +176,7 @@ func nextWave(r model.ScanResult) *model.Wave {
 }
 
 func mdEscape(s string) string {
-	// Pipes break table cells; newlines/control chars in
-	// server-controlled strings (CA subjects) break rows and
-	// inject terminal escapes.
-	s = strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f {
-			return ' '
-		}
-		return r
-	}, s)
 	return strings.ReplaceAll(s, "|", "\\|")
-}
-
-// chainCell renders a probe result's CA-chain verdict (v1.2) for
-// report tables: offending CA subjects plus the distrust date when
-// flagged, the honest limit when unverified, "clean" only when a
-// complete clean path was seen, "—" when the probe never handshook
-// (or the scan predates the chain check).
-func chainCell(p model.ProbeResult) string {
-	switch p.ChainStatus {
-	case "p256-ca":
-		s := "P-256 CA: " + strings.Join(p.P256CAs, ", ")
-		if phrase := p.DistrustPhrase(); phrase != "" {
-			s += " (" + phrase + ")"
-		}
-		if p.ChainNote != "" {
-			s += "; " + p.ChainNote
-		}
-		return s
-	case "clean", "unverified":
-		s := p.ChainStatus
-		if p.ChainNote != "" {
-			s += " — " + p.ChainNote
-		}
-		// A stamped alternate-path date renders here too: the
-		// report must not call a host clean while scan.json and
-		// watch carry its distrust date.
-		if phrase := p.DistrustPhrase(); phrase != "" {
-			s += " (alternate path: " + phrase + ")"
-		}
-		return s
-	}
-	return "—"
-}
-
-// distrustPhrase returns the distrust phrase (date + owning
-// programme) of the earliest-dated flagged probe, or "" when none
-// carries a date. The programme travels with the date: a Windows
-// root date must never render as a Chrome rejection. When flagged
-// hosts carry different phrases (a P-256-root host beside a
-// P-256-intermediate host), the earliest is labeled as such — it
-// does not apply to every flagged host; per-host dates are in the
-// probe table.
-func distrustPhrase(r model.ScanResult) string {
-	phrase, earliest := "", ""
-	distinct := map[string]bool{}
-	for _, p := range r.Probes {
-		if p.ChainStatus == "p256-ca" && p.CADistrustAfter != "" {
-			distinct[p.DistrustPhrase()] = true
-			if earliest == "" || p.CADistrustAfter < earliest {
-				earliest = p.CADistrustAfter
-				phrase = p.DistrustPhrase()
-			}
-		}
-	}
-	if len(distinct) > 1 {
-		return "earliest: " + phrase + "; per-host dates in the probe table"
-	}
-	return phrase
 }
 
 // Markdown renders the full report as Markdown.
@@ -275,14 +186,8 @@ func Markdown(result model.ScanResult) string {
 	fmt.Fprintf(&b, "# PQC scan report — %s\n\n", mdEscape(result.Root))
 	fmt.Fprintf(&b, "Registry version: %s\n\n", mdEscape(result.RegistryVersion))
 	fmt.Fprintf(&b, "## Exposure\n\n%s\n\n", exposureSentence(result))
-	if c.HighRisk > 0 {
-		fmt.Fprintf(&b, "**Mosca risk first: %d finding(s) are high-risk.** Address those before quoting the agility score — a high agility number next to high-risk findings is not a clean bill of health.\n\n", c.HighRisk)
-	}
 	fmt.Fprintf(&b, "- Findings: %d total, %d quantum-vulnerable, %d hybrid, %d approved post-quantum\n",
 		c.Total, c.Vulnerable, c.Hybrid, c.ApprovedPQC)
-	if c.SkippedFiles > 0 || c.SkippedDirs > 0 {
-		fmt.Fprintf(&b, "- Skipped: %d file(s) not read (oversized or unreadable) and %d director(ies) not walked — see scan.json skipped_files / skipped_dirs. A 0-finding report with skipped files is not a clean bill of health.\n", c.SkippedFiles, c.SkippedDirs)
-	}
 	fmt.Fprintf(&b, "- Probes: %d hosts, %d downgrade, %d hybrid\n\n", c.Probes, c.Downgrade, c.HybridOK)
 	fmt.Fprintf(&b, "## Crypto-agility score: %d/100\n\n", result.Agility.Total)
 	fmt.Fprintf(&b, "| Component | Score | Max |\n|---|---|---|\n")
@@ -311,10 +216,10 @@ func Markdown(result model.ScanResult) string {
 		fmt.Fprintf(&b, "\n%d findings total; top 5 shown above. See the CBOM for the full inventory.\n", len(result.Findings))
 	}
 	if len(result.Probes) > 0 {
-		fmt.Fprintf(&b, "\n## TLS probes\n\n| Host | Hybrid-first | Hybrid-only | Classification | CA chain |\n|---|---|---|---|---|\n")
+		fmt.Fprintf(&b, "\n## TLS probes\n\n| Host | Hybrid-first | Hybrid-only | Classification |\n|---|---|---|---|\n")
 		for _, p := range result.Probes {
-			fmt.Fprintf(&b, "| %s | %s | %s | %s | %s |\n",
-				mdEscape(p.Host), mdEscape(p.HybridFirstGroup), mdEscape(p.HybridOnlyGroup), mdEscape(p.Classification), mdEscape(chainCell(p)))
+			fmt.Fprintf(&b, "| %s | %s | %s | %s |\n",
+				mdEscape(p.Host), mdEscape(p.HybridFirstGroup), mdEscape(p.HybridOnlyGroup), mdEscape(p.Classification))
 		}
 	}
 	if w := nextWave(result); w != nil {
@@ -348,13 +253,6 @@ func Markdown(result model.ScanResult) string {
 	return b.String()
 }
 
-// probeView is a probe result plus its precomputed CA-chain cell
-// for the HTML template.
-type probeView struct {
-	model.ProbeResult
-	Chain string
-}
-
 // view is the data passed to the HTML templates.
 type view struct {
 	Root       string
@@ -364,7 +262,7 @@ type view struct {
 	Agility    model.AgilityScore
 	Top        []topFinding
 	All        []topFinding
-	Probes     []probeView
+	Probes     []model.ProbeResult
 	Waves      []model.Wave
 	Next       *model.Wave
 	SingleFam  bool
@@ -379,15 +277,11 @@ type view struct {
 
 func buildView(result model.ScanResult) view {
 	all := topFindings(result, len(result.Findings))
-	probes := make([]probeView, len(result.Probes))
-	for i, p := range result.Probes {
-		probes[i] = probeView{ProbeResult: p, Chain: chainCell(p)}
-	}
 	return view{
 		Root: result.Root, Registry: result.RegistryVersion,
 		Exposure: exposureSentence(result), Counts: countFindings(result),
 		Agility: result.Agility, Top: topFindings(result, 5), All: all,
-		Probes: probes, Waves: result.Plan.Waves,
+		Probes: result.Probes, Waves: result.Plan.Waves,
 		Next: nextWave(result), SingleFam: result.Plan.SingleFamilyFlag,
 		Dec2Quote: dec2JointQuote, Dec2Ctx: dec2JointContext, Dec2NSA: dec2NSA,
 		Dec2Does: dec2Does, Dec2RSA: dec2RSANotBroken, Dec2Prince: dec2Prince,
@@ -413,10 +307,8 @@ const htmlTemplate = `<!DOCTYPE html>
 <p>Registry version: {{.Registry}}</p>
 <h2>Exposure</h2>
 <p>{{.Exposure}}</p>
-{{if .Counts.HighRisk}}<p class="warn"><strong>Mosca risk first: {{.Counts.HighRisk}} finding(s) are high-risk.</strong> Address those before quoting the agility score — a high agility number next to high-risk findings is not a clean bill of health.</p>{{end}}
 <ul>
 <li>Findings: {{.Counts.Total}} total, {{.Counts.Vulnerable}} quantum-vulnerable, {{.Counts.Hybrid}} hybrid, {{.Counts.ApprovedPQC}} approved post-quantum</li>
-{{if or .Counts.SkippedFiles .Counts.SkippedDirs}}<li>Skipped: {{.Counts.SkippedFiles}} file(s) not read (oversized or unreadable) and {{.Counts.SkippedDirs}} director(ies) not walked — see scan.json skipped_files / skipped_dirs.</li>{{end}}
 <li>Probes: {{.Counts.Probes}} hosts, {{.Counts.Downgrade}} downgrade, {{.Counts.HybridOK}} hybrid</li>
 </ul>
 <h2>Crypto-agility score: <span class="score">{{.Agility.Total}}/100</span></h2>
@@ -432,8 +324,8 @@ const htmlTemplate = `<!DOCTYPE html>
 <table><tr><th>Algorithm</th><th>Role</th><th>File</th><th>Risk</th><th>Evidence</th></tr>
 {{range .All}}<tr><td>{{.Finding.Algorithm}}</td><td>{{.Finding.Role}}</td><td>{{.Finding.File}}{{if .Finding.Line}}:{{.Finding.Line}}{{end}}</td><td>{{.Risk}}</td><td>{{.Finding.Evidence}}</td></tr>{{end}}</table>
 {{if .Probes}}<h2>TLS probes</h2>
-<table><tr><th>Host</th><th>Hybrid-first</th><th>Hybrid-only</th><th>Classification</th><th>Cert signature</th><th>CA chain</th></tr>
-{{range .Probes}}<tr><td>{{.Host}}</td><td>{{.HybridFirstGroup}}</td><td>{{.HybridOnlyGroup}}</td><td>{{.Classification}}</td><td>{{.CertSigAlg}}</td><td>{{.Chain}}</td></tr>{{end}}</table>{{end}}
+<table><tr><th>Host</th><th>Hybrid-first</th><th>Hybrid-only</th><th>Classification</th><th>Cert signature</th></tr>
+{{range .Probes}}<tr><td>{{.Host}}</td><td>{{.HybridFirstGroup}}</td><td>{{.HybridOnlyGroup}}</td><td>{{.Classification}}</td><td>{{.CertSigAlg}}</td></tr>{{end}}</table>{{end}}
 {{if .Waves}}<h2>Migration plan</h2>
 {{range .Waves}}<h3>Wave {{.Number}}: {{.Title}}</h3><ul>
 {{range .Entries}}<li><strong>{{.FindingID}}</strong> — {{.Action}} (swap: {{.TimeToSwap}}; rollback: <code>{{.Rollback}}</code>){{if .Note}} {{.Note}}{{end}}</li>{{end}}</ul>{{end}}{{end}}
@@ -449,10 +341,8 @@ const boardTemplate = `<!DOCTYPE html>
 <title>Board report — PQC exposure for {{.Root}}</title>
 <style>{{.Style}}</style></head><body>
 <h1>Post-quantum exposure — {{.Root}}</h1>
-{{if .Counts.HighRisk}}<p class="warn"><strong>Mosca risk first: {{.Counts.HighRisk}} finding(s) are high-risk.</strong> Fix those before quoting the agility score below — a high agility number next to high-risk findings is not a clean bill of health.</p>{{end}}
 <h2>Exposure in one sentence</h2>
 <p><strong>{{.Exposure}}</strong></p>
-{{if or .Counts.SkippedFiles .Counts.SkippedDirs}}<p class="warn"><strong>Skipped:</strong> {{.Counts.SkippedFiles}} file(s) not read and {{.Counts.SkippedDirs}} director(ies) not walked — see scan.json skipped_files / skipped_dirs. A 0-finding report with skipped files is not a clean bill of health.</p>{{end}}
 <h2>Agility score: <span class="score">{{.Agility.Total}}/100</span></h2>
 <table><tr><th>Component</th><th>Score</th><th>Max</th><th>What it means</th></tr>
 <tr><td>Family concentration</td><td>{{.Agility.FamilyConcentration}}</td><td>25</td><td>How much of key exchange and signatures rests on one mathematical family</td></tr>

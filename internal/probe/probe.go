@@ -12,29 +12,13 @@
 // never presents client certificates and never completes an application
 // request: it handshakes and closes.
 //
-// The hybrid-first handshake's certificate chain is also inspected
-// (chain.go): any CA certificate above the leaf whose key is ECDSA
-// P-256 is recorded as a dated finding, because Chrome rejects such
-// chains from 2027-03-15 (Chrome Root Program, announced 2026-12-03).
-// The leaf's own key is never flagged — Chrome distrusts CA keys,
-// not subscriber keys — and a chain that was not fully seen is
-// reported unverified, never clean. When the hybrid-first handshake
-// fails certificate verification (expired intermediate, missing
-// intermediates, private PKI), the presented certificates from that
-// same handshake (tls.CertificateVerificationError.
-// UnverifiedCertificates) still get a chain verdict; the
-// classification stays "error", the verification failure stays in
-// Result.Error, and the verdict is labeled presented-only (it can
-// flag a presented P-256 CA, never claim clean). No second,
-// unverified handshake is ever made.
-//
 // Networking: if the environment names a proxy for the host, the probe
 // uses a CONNECT tunnel through it first (HTTPS_PROXY / HTTP_PROXY /
 // NO_PROXY, via http.ProxyFromEnvironment), falling back to a direct TCP
 // dial if the proxy dial fails — in some sandboxes a "direct" dial
 // succeeds at TCP level to a middlebox that is not the host. Full
-// certificate verification is always performed — there is no insecure
-// mode. Each handshake has a 10s timeout.
+// certificate verification is always performed — there is no insecure mode.
+// Each handshake has a 10s timeout.
 package probe
 
 import (
@@ -42,7 +26,6 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/base64"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -74,34 +57,6 @@ func Probe(host string) (model.ProbeResult, error) {
 	if err != nil {
 		res.Classification = "error"
 		res.Error = err.Error()
-		// Chain verdict on verification failure (v1.2): expired
-		// intermediate, missing intermediates and private PKI are
-		// exactly the hosts whose chain verdict matters, and the
-		// presented certificates ride along on the verification
-		// error from THIS handshake — same chain, no second
-		// unverified handshake. The classification stays "error",
-		// the failure stays in res.Error, and the verdict is
-		// labeled presented-only (presentedRootTrusted=false: it
-		// can flag a presented P-256 CA, never claim clean). Any
-		// other failure (refused, timeout, unparseable cert) gets
-		// an explicit unverified verdict — never an empty status
-		// that looks like a pre-v1.2 scan.
-		var verifyErr *tls.CertificateVerificationError
-		if errors.As(err, &verifyErr) && len(verifyErr.UnverifiedCertificates) > 0 {
-			presented := verifyErr.UnverifiedCertificates
-			res.CertSigAlg = presented[0].SignatureAlgorithm.String()
-			res.ChainStatus, res.P256CAs, res.CAChain, res.ChainNote =
-				AnalyzeChain(presented, nil, false)
-			note := "handshake verification failed; chain verdict from presented certificates only"
-			if res.ChainNote != "" {
-				note += "; " + res.ChainNote
-			}
-			res.ChainNote = note
-			res.ChainPresentedOnly = true
-		} else {
-			res.ChainStatus = ChainUnverified
-			res.ChainNote = "handshake failed; certificate chain not captured"
-		}
 		return res, err
 	}
 	res.HybridFirstGroup = negotiatedGroupName(first)
@@ -109,11 +64,6 @@ func Probe(host string) (model.ProbeResult, error) {
 	if len(first.PeerCertificates) > 0 {
 		res.CertSigAlg = first.PeerCertificates[0].SignatureAlgorithm.String()
 	}
-	// CA chain check (v1.2): walk the CA certificates above the
-	// leaf for ECDSA P-256 CA keys — the keys Chrome stops
-	// trusting on 2027-03-15. The leaf's own key never offends.
-	res.ChainStatus, res.P256CAs, res.CAChain, res.ChainNote =
-		AnalyzeChain(first.PeerCertificates, first.VerifiedChains, true)
 	// HandshakeBytes is the number of bytes read from the server during the
 	// hybrid-first handshake (the server flight: ServerHello, certificate,
 	// etc.). It approximates the handshake size; it does not include the
@@ -138,10 +88,7 @@ func Probe(host string) (model.ProbeResult, error) {
 // hybrid group is 4588, the classical group is 29); a zero CurveID means
 // "no handshake" for that offering; a zero version means "unknown version".
 //
-//   - "tls12": TLS 1.2 was negotiated.
-//   - "tls-legacy": TLS 1.0 or 1.1 was negotiated. The probe never
-//     offers below TLS 1.2, so this only fires against a server that
-//     cannot do better — it is not lumped in with tls12 (judge m3).
+//   - "tls12": TLS below 1.3 was negotiated.
 //   - "hybrid": the hybrid group was negotiated when both were offered.
 //   - "downgrade": classical was picked when both were offered, but hybrid
 //     was negotiated when offered alone.
@@ -149,33 +96,17 @@ func Probe(host string) (model.ProbeResult, error) {
 //     but the hybrid-only handshake failed, so hybrid support could not
 //     be verified. The failure is indistinguishable from the client side
 //     between "server has no hybrid support" and "server rejects a
-//     hybrid-only offer" — verified 2026-12-03 with TWO independent
-//     clients (a minimal Go stdlib probe and OpenSSL 3.5.4 s_client,
-//     both through the same egress proxy): offering only X25519MLKEM768
-//     to google.com and cloudflare.com returns a TLS handshake_failure
-//     alert from both, while hybrid-first and hybrid+P-256+P-384 offers
-//     succeed and the server picks X25519 / P-256. [hybrid, P-521] and
-//     [hybrid, X448] also fail, so the server policy is "the offer must
-//     contain a classical group this server supports"; a multi-group
-//     offer containing hybrid therefore cannot distinguish the two
-//     causes, and must NOT be used to upgrade a candidate to a
-//     downgrade — that would assert hybrid support the data does not
-//     prove. The candidate label is the honest one and, for hosts that
-//     reject hybrid-only offers, it is the ceiling: "downgrade" is
-//     reachable only where a hybrid-only handshake succeeds (see
-//     TestProbeDowngradeCeiling, which pins the ceiling against a local
-//     server mimicking the real-host behaviour, and
-//     DECIDING-TEST-2026-12-03.md for the full evidence). Do not upgrade
-//     a candidate to "downgrade" without a successful hybrid-only
-//     handshake.
+//     hybrid-only offer" — verified 2026-12-03: a minimal Go stdlib probe
+//     (independent of this package) gets handshake_failure from all 8
+//     Dec 1 hosts when offering only X25519MLKEM768, while the same
+//     client negotiates hybrid-only against a local Go server. The
+//     candidate label is the honest one; do not upgrade it to "downgrade"
+//     without a successful hybrid-only handshake.
 //   - "classical": classical was negotiated in both offerings.
 //   - "error": the hybrid-first handshake produced no negotiated group.
 func Classify(hybridFirst, hybridOnly uint16, version uint16) string {
 	if version != 0 && version < tls.VersionTLS13 {
-		if version == tls.VersionTLS12 {
-			return "tls12"
-		}
-		return "tls-legacy"
+		return "tls12"
 	}
 	if hybridFirst == 0 {
 		return "error"
@@ -244,11 +175,8 @@ func negotiatedGroupName(state tls.ConnectionState) string {
 
 // handshake dials addr and performs one TLS handshake. When hybridOnly is
 // true only the hybrid group is offered; otherwise the hybrid group is
-// offered first, then the classical group. Certificate verification is
-// always full — there is no insecure mode; a verification failure still
-// carries the presented certificates on the error for the chain check.
-// It returns the connection state and the number of bytes read from the
-// server during the handshake.
+// offered first, then the classical group. It returns the connection
+// state and the number of bytes read from the server during the handshake.
 func handshake(addr, serverName string, hybridOnly bool) (tls.ConnectionState, int, error) {
 	var empty tls.ConnectionState
 	ctx, cancel := context.WithTimeout(context.Background(), handshakeTimeout)
@@ -261,9 +189,7 @@ func handshake(addr, serverName string, hybridOnly bool) (tls.ConnectionState, i
 	counting := &countingConn{Conn: raw}
 	cfg := &tls.Config{
 		ServerName: serverName,
-		// Never offer TLS 1.0/1.1: a scanner probing for crypto
-		// hygiene should not offer legacy versions itself (judge m3).
-		MinVersion: tls.VersionTLS12,
+		MinVersion: tls.VersionTLS10,
 		MaxVersion: tls.VersionTLS13,
 		// No Certificates: no client certificate is ever presented.
 		// InsecureSkipVerify stays false: full verification, always.

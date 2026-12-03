@@ -298,12 +298,7 @@ func Build(result model.ScanResult) ([]byte, error) {
 	}
 
 	for _, p := range result.Probes {
-		// A probe with no negotiated group still gets a component
-		// when it carries a chain verdict (verification-failure
-		// hosts are exactly the population the chain check was
-		// extended for); only verdict-less, group-less probes
-		// (pre-v1.2 errors) are skipped.
-		if p.HybridFirstGroup == "" && p.HybridOnlyGroup == "" && p.ChainStatus == "" {
+		if p.HybridFirstGroup == "" && p.HybridOnlyGroup == "" {
 			continue
 		}
 		ref := "probe-" + slug(p.Host)
@@ -311,10 +306,6 @@ func Build(result model.ScanResult) ([]byte, error) {
 		group := p.HybridFirstGroup
 		if group == "" {
 			group = p.HybridOnlyGroup
-		}
-		name := group
-		if name == "" {
-			name = "TLS probe " + p.Host
 		}
 		desc := fmt.Sprintf("TLS probe of %s: hybrid-first negotiated %s, hybrid-only negotiated %s, classification %s",
 			p.Host, p.HybridFirstGroup, p.HybridOnlyGroup, p.Classification)
@@ -324,35 +315,13 @@ func Build(result model.ScanResult) ([]byte, error) {
 		if p.CertSigAlg != "" {
 			desc += ", certificate signature " + p.CertSigAlg
 		}
-		// CA-chain verdict (v1.2): a P-256 CA in the chain is a
-		// dated distrust break (Chrome any-CA / Windows root-only),
-		// recorded on the probe component so
-		// CBOM consumers see it next to the negotiated group.
-		switch p.ChainStatus {
-		case "p256-ca":
-			desc += ". CA chain: ECDSA P-256 CA " + sanitizeEvidence(strings.Join(p.P256CAs, ", "))
-			if phrase := p.DistrustPhrase(); phrase != "" {
-				desc += " (" + phrase + ")"
-			}
-			if p.ChainNote != "" {
-				desc += "; " + sanitizeEvidence(p.ChainNote)
-			}
-		case "clean", "unverified":
-			desc += ". CA chain: " + p.ChainStatus
-			if p.ChainNote != "" {
-				desc += " — " + sanitizeEvidence(p.ChainNote)
-			}
-			if phrase := p.DistrustPhrase(); phrase != "" {
-				desc += " (alternate path: " + phrase + ")"
-			}
-		}
 		if p.Error != "" {
 			desc += ". Probe note: " + sanitizeEvidence(p.Error)
 		}
 		components = append(components, component{
 			BOMRef:      ref,
 			Type:        "cryptographic-asset",
-			Name:        name,
+			Name:        group,
 			Description: desc,
 			CryptoProps: &cryptoProperties{
 				AssetType: "algorithm",

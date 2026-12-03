@@ -4,8 +4,6 @@
 // (i.e. do not silently change it — report the gap in your final report).
 package model
 
-import "strings"
-
 // Finding is one distinct crypto use in one file, or one probe/cert fact.
 // Counting unit (Dec 1 validation): one algorithm+role per file. Import
 // lines count only when they are the sole evidence in that file.
@@ -46,195 +44,14 @@ type ProbeResult struct {
 	TLSVersion       string `json:"tls_version"`
 	CertSigAlg       string `json:"cert_sig_alg"`
 	HandshakeBytes   int    `json:"handshake_bytes"`
-	Classification   string `json:"classification"` // hybrid | classical | downgrade | downgrade-candidate | tls12 | tls-legacy | error
+	Classification   string `json:"classification"` // hybrid | classical | downgrade | downgrade-candidate | tls12 | error
 	Error            string `json:"error,omitempty"`
-	// CA chain check (v1.2, Chrome P-256 CA distrust): the CA
-	// certificates above the leaf, from the presented chain plus
-	// the verified path's root. Additive fields, omitempty so
-	// pre-v1.2 scan.json files round-trip unchanged — an old scan
-	// carries no chain data and watch/rescore must not invent
-	// any (the host needs a re-probe).
-	CAChain     []ChainCert `json:"ca_chain,omitempty"`
-	ChainStatus string      `json:"chain_status,omitempty"` // p256-ca | clean | unverified
-	// P256CAs names the offending CA subjects when ChainStatus is
-	// "p256-ca": presented or verified-path CA certificates whose
-	// public key is ECDSA P-256. The leaf is never listed — Chrome
-	// distrusts CA keys, not subscriber keys.
-	P256CAs []string `json:"p256_cas,omitempty"`
-	// CADistrustAfter is the EARLIEST applicable CA-distrust date
-	// stamped from the active registry at scan/probe/rescore time
-	// (the probe itself is registry-free). Until v1.2 it was only
-	// Chrome's ca_distrust_after (any P-256 CA in the chain,
-	// 2027-03-15); since the Windows root date landed it is the
-	// earlier of that and ca_root_distrust_after (P-256 ROOT only,
-	// Microsoft Trusted Root Program, 2027-02-23) when the chain's
-	// offending CA is the root. CADistrustProgram names which
-	// programme's date won, so renderers never attribute a Windows
-	// date to Chrome. Empty when the active registry carries no
-	// applicable distrust entry — the P-256 CA fact stands, the
-	// date is honestly unknown.
-	CADistrustAfter string `json:"ca_distrust_after,omitempty"`
-	// CADistrustProgram is the root programme whose date
-	// CADistrustAfter carries: "Chrome Root Program" or
-	// "Microsoft Trusted Root Program (Windows)". Empty on
-	// pre-Windows-date scans, which render as Chrome (the only
-	// date those scans could carry).
-	CADistrustProgram string `json:"ca_distrust_program,omitempty"`
-	// CARootDistrustAfter is the registry's ca_root_distrust_after
-	// date when it applies to this chain (offending CA is the
-	// root), recorded even when an earlier any-CA date wins
-	// CADistrustAfter, so consumers keep both facts.
-	CARootDistrustAfter string `json:"ca_root_distrust_after,omitempty"`
-	// ChainNote records the honest limit of the chain verdict:
-	// incomplete presented chain, clean alternate path, private-PKI
-	// caveat. Empty when the verdict needs no qualification.
-	ChainNote string `json:"chain_note,omitempty"`
-	// ChainPresentedOnly marks a verdict taken from the presented
-	// certificates of a handshake whose verification failed: the
-	// chain was never verified to a trust anchor, so renderers
-	// qualify the Chrome wording (the CA may not be in Chrome's
-	// root store at all — private PKI).
-	ChainPresentedOnly bool `json:"chain_presented_only,omitempty"`
-}
-
-// DistrustPhrase renders the stamped distrust date with the
-// programme that owns it, for every renderer (probe line, report,
-// CBOM) so they can never drift apart or attribute a Windows date
-// to Chrome. Empty when no date is stamped. A scan recorded before
-// the Windows date carries no programme and renders as Chrome —
-// the only date it could carry. Presented-only verdicts carry the
-// root-store qualifier: the chain was never verified to a trust
-// anchor, so the CA may not be in that programme at all.
-func (p ProbeResult) DistrustPhrase() string {
-	if p.CADistrustAfter == "" {
-		return ""
-	}
-	if strings.Contains(p.CADistrustProgram, "Microsoft") || strings.Contains(p.CADistrustProgram, "Windows") {
-		s := "Windows removes trust in such P-256 roots from " + p.CADistrustAfter
-		if p.ChainPresentedOnly {
-			s += " if the root is in the Microsoft Trusted Root Program"
-		}
-		return s
-	}
-	if p.CADistrustProgram != "" && !strings.Contains(p.CADistrustProgram, "Chrome") {
-		// A custom registry's programme: name it as recorded,
-		// never dress it as Chrome or Microsoft.
-		return p.CADistrustProgram + " distrusts such chains from " + p.CADistrustAfter
-	}
-	s := "Chrome rejects such chains from " + p.CADistrustAfter
-	if p.ChainPresentedOnly {
-		s += " if the CA is in Chrome's root store"
-	}
-	return s
-}
-
-// ChainCert is one CA certificate above the leaf, as presented by
-// the server or reached by the verified path. KeyAlgorithm uses the
-// canonical registry ID shape (ECDSA-P256, ECDSA-P384, RSA-2048,
-// Ed25519) so watch can match it against registry distrust entries
-// without a translation table.
-type ChainCert struct {
-	Subject      string `json:"subject"`
-	Issuer       string `json:"issuer"`
-	KeyAlgorithm string `json:"key_algorithm"`
-	IsCA         bool   `json:"is_ca"`
-	// TrustAnchor marks the root of a verified path. A legacy root
-	// may lack the basic-constraints extension (IsCA false) yet is
-	// a CA by construction; watch/stamp matching treats
-	// IsCA || TrustAnchor as "CA certificate".
-	TrustAnchor bool `json:"trust_anchor,omitempty"`
-	// SelfSigned marks a certificate whose subject is its issuer
-	// and whose self-signature verifies — a root certificate as
-	// presented, whether or not this machine trusts it. Root-only
-	// distrust dates (Windows, 2027-02-23) apply to TrustAnchor
-	// || SelfSigned certs: a presented P-256 root that is not in
-	// the local store is still a root, and stamping it with only
-	// the later any-CA date would understate the deadline.
-	// Pre-Windows-date scans lack the field; their verified roots
-	// still match via TrustAnchor.
-	SelfSigned bool `json:"self_signed,omitempty"`
-	// OnChain marks a certificate that is on an issuer-linked
-	// presented path or a verified path for this host. Presented
-	// certs on no path (strays) are recorded with OnChain false:
-	// they are evidence, never exposure — stamp/watch matching
-	// requires OnChain, so a stray cannot fabricate an alert.
-	OnChain  bool   `json:"on_chain,omitempty"`
-	NotAfter string `json:"not_after,omitempty"` // YYYY-MM-DD
-}
-
-// IsRoot reports whether this certificate IS a root: self-signed
-// (subject == issuer, self-signature verifies). Local trust does
-// NOT make a certificate a root — a P-256 intermediate installed
-// in the local store terminates the verified path as a trust
-// anchor, but Windows' root-only date does not apply to it, so
-// TrustAnchor alone must never stamp it. Root-only distrust
-// dates apply exactly to self-signed certs.
-func (c ChainCert) IsRoot() bool { return c.SelfSigned }
-
-// IsRootForEvidence is IsRoot plus the legacy migration rule:
-// scans recorded before self_signed evidence existed (registry
-// before 2.0.3, no self_signed cert anywhere in the scan) carry
-// only trust_anchor for their verified roots, so anchor counts
-// as root there. That can overstate a locally-trusted
-// intermediate in an old scan; a re-probe records self_signed
-// and resolves it. New-format evidence never uses the fallback.
-func (c ChainCert) IsRootForEvidence(legacyAnchor bool) bool {
-	return c.SelfSigned || (legacyAnchor && c.TrustAnchor)
-}
-
-// LegacyAnchorEvidence reports whether a stored scan's chain
-// evidence predates self_signed recording, so the anchor-as-root
-// fallback in IsRootForEvidence applies.
-func LegacyAnchorEvidence(probes []ProbeResult, scanRegistryVersion string) bool {
-	if scanRegistryVersion >= "2.0.3" {
-		return false
-	}
-	for _, p := range probes {
-		for _, cc := range p.CAChain {
-			if cc.SelfSigned {
-				return false // new-format evidence, whatever registry it ran under
-			}
-		}
-	}
-	return true
-}
-
-// SkippedFile is one file the scanner could not or did not read, so a
-// 0-finding report is distinguishable from a 0-file report (judge
-// m4). Reason is e.g. "file too large (X bytes > 5 MiB)".
-type SkippedFile struct {
-	File   string `json:"file"`
-	Reason string `json:"reason"`
-}
-
-// SkippedDir is one directory the scanner did not walk, with the
-// number of files inside it (judge M1): a skipped node_modules/ with
-// 12,000 files is a different statement from an empty one.
-type SkippedDir struct {
-	Dir   string `json:"dir"`
-	Files int    `json:"files"`
 }
 
 // Registry is the versioned algorithms.yaml (v2 schema).
 type Registry struct {
 	Version    string           `yaml:"version" json:"version"`
-	Feed       *FeedManifest    `yaml:"feed,omitempty" json:"feed,omitempty"`
 	Algorithms []AlgorithmEntry `yaml:"algorithms" json:"algorithms"`
-}
-
-// FeedManifest is the signed-feed manifest (v1.1 watch). It is the
-// only model.go addition for the watch, added by agreement with the
-// coordinator: the feed is the registry YAML itself plus this one
-// top-level block, so the strict parser never has to learn a
-// signature block. Feed is nil for registries with no feed block
-// (including the embedded v0.1 registry) — behaviour unchanged.
-// When present, Feed.Version must equal Registry.Version (enforced
-// by the strict parser in internal/registry).
-type FeedManifest struct {
-	Version         string `yaml:"version" json:"version"`
-	Date            string `yaml:"date" json:"date"`                         // YYYY-MM-DD, the feed's publication date
-	PreviousVersion string `yaml:"previous_version" json:"previous_version"` // "" for a genesis feed
-	PreviousHash    string `yaml:"previous_hash" json:"previous_hash"`       // SHA-256 hex of the previous feed's exact bytes ("" for a genesis feed)
 }
 
 type ReplacementCandidate struct {
@@ -244,43 +61,20 @@ type ReplacementCandidate struct {
 }
 
 type AlgorithmEntry struct {
-	ID               string   `yaml:"id" json:"id"`
-	Family           string   `yaml:"family" json:"family"` // structured-lattice | unstructured-lattice | code-based | hash-based | classical | hybrid | symmetric | hash | password-hash | random
-	Assumption       string   `yaml:"assumption,omitempty" json:"assumption,omitempty"`
-	Standard         string   `yaml:"standard,omitempty" json:"standard,omitempty"`
-	Status           string   `yaml:"status" json:"status"`                             // approved | watch | degraded | deprecated | disallowed | quantum-vulnerable | sound | weak | broken
-	Confidence       string   `yaml:"confidence,omitempty" json:"confidence,omitempty"` // high | medium | low
-	ConfidenceSource string   `yaml:"confidence_source,omitempty" json:"confidence_source,omitempty"`
-	ConfidenceDate   string   `yaml:"confidence_date,omitempty" json:"confidence_date,omitempty"`
-	Role             []string `yaml:"role,omitempty" json:"role,omitempty"`
-	DeprecatedAfter  string   `yaml:"deprecated_after,omitempty" json:"deprecated_after,omitempty"`
-	DisallowedAfter  string   `yaml:"disallowed_after,omitempty" json:"disallowed_after,omitempty"`
-	// CADistrustAfter is the date (YYYY-MM-DD) from which a browser
-	// root program rejects certificate chains whose CA keys use
-	// this algorithm (v1.2: Chrome's ECDSA P-256 CA distrust,
-	// 2027-03-15). It is about CA keys in a chain, not about the
-	// algorithm's own deprecation (DeprecatedAfter/DisallowedAfter
-	// above, NIST IR 8547) and not about leaf keys. Source and
-	// announcement date are required provenance when it is set —
-	// the strict parser refuses a sourceless distrust date, the
-	// same rule as confidence without a source.
-	CADistrustAfter     string `yaml:"ca_distrust_after,omitempty" json:"ca_distrust_after,omitempty"`
-	CADistrustSource    string `yaml:"ca_distrust_source,omitempty" json:"ca_distrust_source,omitempty"`
-	CADistrustAnnounced string `yaml:"ca_distrust_announced,omitempty" json:"ca_distrust_announced,omitempty"`
-	// CARootDistrustAfter is the root-only counterpart: the date
-	// from which a root program removes trust in ROOT
-	// certificates using this algorithm (Microsoft Trusted Root
-	// Program, ECDSA P-256 roots, 2027-02-23). It applies only
-	// when the offending CA is the chain's root — a P-256
-	// intermediate under a non-P-256 root is untouched by it and
-	// still breaks on the any-CA date above. Same provenance
-	// rule: source and announcement date required when set.
-	CARootDistrustAfter     string                 `yaml:"ca_root_distrust_after,omitempty" json:"ca_root_distrust_after,omitempty"`
-	CARootDistrustSource    string                 `yaml:"ca_root_distrust_source,omitempty" json:"ca_root_distrust_source,omitempty"`
-	CARootDistrustAnnounced string                 `yaml:"ca_root_distrust_announced,omitempty" json:"ca_root_distrust_announced,omitempty"`
-	ReplacementCandidates   []ReplacementCandidate `yaml:"replacement_candidates,omitempty" json:"replacement_candidates,omitempty"`
-	SwapCost                string                 `yaml:"swap_cost,omitempty" json:"swap_cost,omitempty"` // config | code | firmware | hardware | vendor
-	SizeNotes               string                 `yaml:"size_notes,omitempty" json:"size_notes,omitempty"`
+	ID                    string                 `yaml:"id" json:"id"`
+	Family                string                 `yaml:"family" json:"family"` // structured-lattice | unstructured-lattice | code-based | hash-based | classical | hybrid | symmetric | hash | password-hash | random
+	Assumption            string                 `yaml:"assumption,omitempty" json:"assumption,omitempty"`
+	Standard              string                 `yaml:"standard,omitempty" json:"standard,omitempty"`
+	Status                string                 `yaml:"status" json:"status"`                             // approved | watch | degraded | deprecated | disallowed | quantum-vulnerable | sound | weak | broken
+	Confidence            string                 `yaml:"confidence,omitempty" json:"confidence,omitempty"` // high | medium | low
+	ConfidenceSource      string                 `yaml:"confidence_source,omitempty" json:"confidence_source,omitempty"`
+	ConfidenceDate        string                 `yaml:"confidence_date,omitempty" json:"confidence_date,omitempty"`
+	Role                  []string               `yaml:"role,omitempty" json:"role,omitempty"`
+	DeprecatedAfter       string                 `yaml:"deprecated_after,omitempty" json:"deprecated_after,omitempty"`
+	DisallowedAfter       string                 `yaml:"disallowed_after,omitempty" json:"disallowed_after,omitempty"`
+	ReplacementCandidates []ReplacementCandidate `yaml:"replacement_candidates,omitempty" json:"replacement_candidates,omitempty"`
+	SwapCost              string                 `yaml:"swap_cost,omitempty" json:"swap_cost,omitempty"` // config | code | firmware | hardware | vendor
+	SizeNotes             string                 `yaml:"size_notes,omitempty" json:"size_notes,omitempty"`
 }
 
 // MoscaScore is the per-finding risk. Deadline is always 2030/2035;
@@ -340,46 +134,4 @@ type ScanResult struct {
 	Mosca           []MoscaScore  `json:"mosca"`
 	Agility         AgilityScore  `json:"agility"`
 	Plan            Plan          `json:"plan"`
-	// SkippedFiles / SkippedDirs record what the scan did NOT look at
-	// (oversized/unreadable files, skipped directories). A scan that
-	// reports 0 findings with non-empty SkippedFiles is not a clean
-	// bill of health. Added in fix round 2 (judge M1/m4); additive
-	// fields only — the rest of this contract is unchanged.
-	// No omitempty (judge r2 m7): an empty scan must write
-	// "skipped_files": [] / "skipped_dirs": [], never omit the
-	// fields — a strict downstream consumer expecting arrays breaks
-	// on the absent field exactly as it did on "findings": null.
-	SkippedFiles []SkippedFile `json:"skipped_files"`
-	SkippedDirs  []SkippedDir  `json:"skipped_dirs"`
-}
-
-// SanitizeCertName makes a server-controlled certificate subject or
-// issuer string safe to print: control characters (newlines, ANSI
-// escapes) become spaces, runs of whitespace collapse, and an empty
-// name renders as "(empty subject)" rather than a blank offender.
-// Applied when chain evidence is recorded and again where stored
-// evidence is rendered into alerts, so a crafted CA name cannot
-// inject lines into reports or terminal escapes into output.
-func SanitizeCertName(s string) string {
-	var b strings.Builder
-	lastSpace := true // also trims leading whitespace
-	for _, r := range s {
-		if r < 0x20 || r == 0x7f {
-			r = ' '
-		}
-		if r == ' ' {
-			if lastSpace {
-				continue
-			}
-			lastSpace = true
-		} else {
-			lastSpace = false
-		}
-		b.WriteRune(r)
-	}
-	out := strings.TrimSpace(b.String())
-	if out == "" {
-		return "(empty subject)"
-	}
-	return out
 }

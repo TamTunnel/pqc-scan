@@ -169,20 +169,18 @@ func displayID(f model.Finding, entry model.AlgorithmEntry, ok bool) string {
 //
 // A system fully migrated to a single family with no hybrid and no
 // fallback scores below 60 on agility even though its Mosca risk is low:
-// that inversion is the point. An empty inventory scores 0 with Reason
-// "no crypto found — agility not applicable": there is no crypto to be
-// agile about, and a middling 50 for a vacuously clean repo would be
-// quoted as if it meant something (judge r2 m11).
+// that inversion is the point. Empty findings score 50 with Reason
+// "no crypto found — agility unknown", never 100.
 func Agility(findings []model.Finding, probes []model.ProbeResult, reg *model.Registry) model.AgilityScore {
 	if len(findings) == 0 {
 		return model.AgilityScore{
-			Total:               0,
-			FamilyConcentration: 0,
-			HybridCoverage:      0,
-			FallbackPresence:    0,
-			SwapPath:            0,
-			VendorHSMLock:       0,
-			Reason:              "no crypto found — agility not applicable (no findings to measure)",
+			Total:               50,
+			FamilyConcentration: 12,
+			HybridCoverage:      12,
+			FallbackPresence:    10,
+			SwapPath:            10,
+			VendorHSMLock:       6,
+			Reason:              fmt.Sprintf("no crypto found — agility unknown; family_concentration 12/25: no findings to measure; hybrid_coverage 12/25: no findings to measure (%d probe(s) ignored); fallback_presence 10/20: no findings to measure; swap_path 10/20: no findings to measure; vendor_hsm_lock 6/10: no findings to measure", len(probes)),
 		}
 	}
 
@@ -199,19 +197,8 @@ func Agility(findings []model.Finding, probes []model.ProbeResult, reg *model.Re
 	if total > 100 {
 		total = 100
 	}
-	capped := false
-	if hasVulnerableFinding(findings, reg) && total > 40 {
-		// A repo carrying quantum-vulnerable crypto must not score
-		// high on agility, however diverse its inventory looks (judge
-		// M8): the number is what gets quoted in a meeting.
-		total = 40
-		capped = true
-	}
 	reason := fmt.Sprintf("family_concentration %d/25: %s; hybrid_coverage %d/25: %s; fallback_presence %d/20: %s; swap_path %d/20: %s; vendor_hsm_lock %d/10: %s",
 		famScore, famReason, hybScore, hybReason, fbScore, fbReason, swapScore, swapReason, lockScore, lockReason)
-	if capped {
-		reason += "; total capped at 40: quantum-vulnerable findings are present"
-	}
 	return model.AgilityScore{
 		Total:               total,
 		FamilyConcentration: famScore,
@@ -221,48 +208,6 @@ func Agility(findings []model.Finding, probes []model.ProbeResult, reg *model.Re
 		VendorHSMLock:       lockScore,
 		Reason:              reason,
 	}
-}
-
-// isVulnerableStatus reports whether a registry status marks an
-// algorithm as something that must be migrated away from.
-func isVulnerableStatus(status string) bool {
-	switch status {
-	case "quantum-vulnerable", "weak", "broken", "degraded", "deprecated", "disallowed":
-		return true
-	}
-	return false
-}
-
-// findingStatus resolves a finding's status from the registry first,
-// then from the finding's own Status field.
-func findingStatus(f model.Finding, reg *model.Registry) string {
-	if e, ok := registry.Lookup(reg, f.Algorithm); ok && e.Status != "" {
-		return e.Status
-	}
-	return f.Status
-}
-
-// hasVulnerableFinding reports whether any finding is vulnerable.
-func hasVulnerableFinding(findings []model.Finding, reg *model.Registry) bool {
-	for _, f := range findings {
-		if isVulnerableStatus(findingStatus(f, reg)) {
-			return true
-		}
-	}
-	return false
-}
-
-// countableForDiversity reports whether a finding may earn family
-// diversity credit. A quantum-vulnerable finding must not: counting it
-// would reward a repo for *adding* vulnerable crypto to a pure
-// single-family repo (judge M8 — RSA-2048 added to pure ML-KEM raised
-// agility 30 -> 63). Findings of unknown family are likewise not
-// diversity — they are unmeasured, not diverse.
-func countableForDiversity(f model.Finding, reg *model.Registry) bool {
-	if isVulnerableStatus(findingStatus(f, reg)) {
-		return false
-	}
-	return findingFamily(f, reg) != "unknown"
 }
 
 // findingFamily resolves a finding's family from the registry, falling
@@ -279,17 +224,12 @@ func findingFamily(f model.Finding, reg *model.Registry) string {
 
 // roleShare returns the largest family's share (0..1) within one role
 // group, plus the dominant family name. Empty group: share 0, name "".
-// Only countable findings (see countableForDiversity) are measured:
-// vulnerable findings do not earn diversity credit (judge M8).
 func roleShare(findings []model.Finding, role string, reg *model.Registry) (float64, string) {
 	counts := map[string]int{}
 	order := []string{}
 	total := 0
 	for _, f := range findings {
 		if f.Role != role {
-			continue
-		}
-		if !countableForDiversity(f, reg) {
 			continue
 		}
 		fam := findingFamily(f, reg)
@@ -362,20 +302,28 @@ func hybridCoverage(probes []model.ProbeResult) (int, string) {
 }
 
 func fallbackPresence(findings []model.Finding, probes []model.ProbeResult, reg *model.Registry) (int, string) {
-	// Fallback credit is earned only by a fallback that is *in
-	// addition to* a migrated primary — a hybrid finding in the role,
-	// or a probe proving the endpoint falls back to classical — never
-	// by the vulnerable finding itself. The old rule ("a classical
-	// finding alongside a non-classical one in the same role") rewarded
-	// a repo for adding RSA-2048 to pure ML-KEM (agility 30 -> 63,
-	// judge M8): the RSA finding was both the risk and the fallback
-	// credit. That rule is removed.
+	// Per role: does the role have both a classical and a non-classical
+	// finding? Same-role fallback is full credit.
+	roles := map[string]map[string]bool{}
+	anyClassical, anyNonClassical := false, false
 	for _, f := range findings {
 		if f.Role != "key-establishment" && f.Role != "signature" {
 			continue
 		}
-		if findingFamily(f, reg) == "hybrid" {
-			return 20, "a hybrid algorithm is present alongside a classical fallback in the same role"
+		fam := findingFamily(f, reg)
+		if roles[f.Role] == nil {
+			roles[f.Role] = map[string]bool{}
+		}
+		roles[f.Role][fam] = true
+		if fam == "classical" {
+			anyClassical = true
+		} else {
+			anyNonClassical = true
+		}
+	}
+	for _, fams := range roles {
+		if fams["classical"] && len(fams) > 1 {
+			return 20, "a classical fallback is present alongside non-classical algorithms in the same role"
 		}
 	}
 	for _, p := range probes {
@@ -384,7 +332,10 @@ func fallbackPresence(findings []model.Finding, probes []model.ProbeResult, reg 
 			return 20, "a probed endpoint falls back to classical (downgrade), proving a fallback path exists"
 		}
 	}
-	return 0, "no hybrid finding and no probed fallback — a classical finding alongside PQC is a risk, not a fallback"
+	if anyClassical && anyNonClassical {
+		return 10, "classical and non-classical algorithms exist but only in different roles — fallback is partial"
+	}
+	return 0, "no classical fallback alongside non-classical algorithms"
 }
 
 func swapPath(findings []model.Finding, reg *model.Registry) (int, string) {
