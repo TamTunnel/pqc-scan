@@ -285,6 +285,72 @@ func TestRunRegistryUpdateRollbackAndGap(t *testing.T) {
 	}
 }
 
+func TestRunRegistryUpdateScanInventory(t *testing.T) {
+	// m1 (judge r7): check 5 (inventory removal) is wired in
+	// the CLI via --scan. A feed that removes an algorithm the
+	// scan's inventory uses is refused (check 5); the same feed
+	// installs without --scan, because the update then has no
+	// inventory to protect and W-12 is the backstop.
+	pub, priv := testKeypair(t)
+	keyFile := filepath.Join(t.TempDir(), "user.pub")
+	if err := os.WriteFile(keyFile, []byte(base64.StdEncoding.EncodeToString(pub)+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	store := filepath.Join(t.TempDir(), "store")
+	dir := t.TempDir()
+	feedV1 := registryFeed("2.0.1", "2026-10-27", "", "")
+	feedPath := writeSignedFeed(t, dir, feedV1, priv)
+	if code, _, errOut := capture(t, func() int {
+		return runRegistry([]string{"update", feedPath, "--store", store, "--verify-key", keyFile})
+	}); code != 0 {
+		t.Fatalf("install v1 exit = %d: %s", code, errOut)
+	}
+	// Minimal scan whose inventory uses ALG-A (and ALG-B).
+	scanPath := filepath.Join(dir, "scan.json")
+	scanJSON := `{"root": "/tmp/x", "registry_version": "2.0.1", "findings": [{"algorithm": "ALG-A"}, {"algorithm": "ALG-B"}]}`
+	if err := os.WriteFile(scanPath, []byte(scanJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// v2 removes ALG-A, keeps ALG-B, chained from v1.
+	feedV2 := []byte(fmt.Sprintf(`version: %q
+feed:
+  version: %q
+  date: %q
+  previous_version: %q
+  previous_hash: %q
+algorithms:
+  - id: ALG-B
+    family: hybrid
+    status: approved
+    confidence: high
+    confidence_source: "test"
+    confidence_date: "2026-12-03"
+    role: [key-establishment]
+`, "2.0.2", "2.0.2", "2026-12-03", "2.0.1", sha256Hex(feedV1)))
+	feedPath2 := writeSignedFeed(t, dir, feedV2, priv)
+	// With --scan: refused, check 5 names ALG-A, store keeps v1.
+	code, _, errOut := capture(t, func() int {
+		return runRegistry([]string{"update", feedPath2, "--store", store, "--verify-key", keyFile, "--scan", scanPath})
+	})
+	if code != 1 || !strings.Contains(errOut, "check 5") || !strings.Contains(errOut, "ALG-A") {
+		t.Fatalf("--scan install exit = %d, stderr = %q, want 1 + check 5 + ALG-A", code, errOut)
+	}
+	if got, _ := os.ReadFile(filepath.Join(store, "registry.yaml")); string(got) != string(feedV1) {
+		t.Error("refused --scan update changed the installed registry")
+	}
+	// Without --scan: installed (check 5 skipped, W-12 is the
+	// backstop at watch/rescore time).
+	code, out, errOut := capture(t, func() int {
+		return runRegistry([]string{"update", feedPath2, "--store", store, "--verify-key", keyFile})
+	})
+	if code != 0 {
+		t.Fatalf("no --scan install exit = %d: %s", code, errOut)
+	}
+	if !strings.Contains(out, "installed version 2.0.2") {
+		t.Errorf("output = %q, want installed version 2.0.2", out)
+	}
+}
+
 func TestRunRegistryUpdateUsage(t *testing.T) {
 	for _, args := range [][]string{
 		{},
