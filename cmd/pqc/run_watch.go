@@ -233,7 +233,7 @@ func runWatch(args []string) int {
 	// when its version matches the last recorded version (a
 	// same-version registry is the same registry). Otherwise there
 	// is no trustworthy old registry to diff against.
-	oldReg, firstRun, err := resolveWatchOldRegistry(stateDir, state, stored, activeReg)
+	oldReg, firstRun, bound, err := resolveWatchOldRegistry(stateDir, state, stored, activeReg)
 	if err != nil {
 		fmt.Fprintf(stderr, "pqc watch: %v\n", err)
 		return 1
@@ -394,11 +394,11 @@ func runWatch(args []string) int {
 		newAlerts = append(newAlerts, feAlert)
 	}
 
-	// Verify the recorded transition (M1, judge r4): when the
-	// state claims a registry version NEWER than the stored scan's,
-	// it asserts a transition the scan never saw — and that the
-	// transition's alerts were already raised. That assertion is
-	// verified against signed material, never trusted on the
+	// Verify the recorded transition (M1, judge r4; B1, review r6):
+	// when the state claims a registry version NEWER than the stored
+	// scan's, it asserts a transition the scan never saw — and that
+	// the transition's alerts were already raised. That assertion
+	// is verified against signed material, never trusted on the
 	// state's word: the transition is re-derived from the registry
 	// at the scan's version (the embedded registry, when it is
 	// that version) and every alert it decides must be recorded in
@@ -411,13 +411,37 @@ func runWatch(args []string) int {
 	// diff already raised alerts: a standing feed error, say, must
 	// not mask a forged transition — the missing alerts are merged
 	// in, de-duplicated against the ones already raised.
+	//
+	// The same verification runs as a cross-check (B1) when the
+	// recorded old registry is NOT bound to the signed chain — a
+	// registry recorded from an explicit --registry file, or one
+	// the active feed does not name as its predecessor — and the
+	// active registry comes from the signed store with a forward
+	// transition to verify (state behind the active, scan not
+	// ahead of it). An unbound recorded diff cannot be the sole
+	// basis for "no alerts": a consistent forgery of
+	// last-registry.yaml AND feed_hash makes the main diff empty
+	// while a real weakening is current, and the state version
+	// equalling the scan's version means the version-claim check
+	// above never fires. The cross-check re-derives the transition
+	// from signed material and re-raises what it decides; when
+	// the old side cannot be resolved from signed material it
+	// refuses loudly. When the active registry is itself an
+	// explicit file or the embedded registry there is no signed
+	// anchor to cross-check against, so the recorded diff stands
+	// on its own (documented limitation).
+	var partial *PartialTransition
+	crossCheck := state != nil && !bound && feedState != nil &&
+		registry.CompareVersions(state.RegistryVersion, activeReg.Version) < 0 &&
+		registry.CompareVersions(stored.RegistryVersion, activeReg.Version) <= 0
 	if state != nil &&
-		registry.CompareVersions(state.RegistryVersion, stored.RegistryVersion) > 0 {
-		missing, err := verifyRecordedTransition(stored, activeReg, state, stateDir, *lifetime, *migration, *agilityAdvisory, *agilityAction, feedDate)
+		(registry.CompareVersions(state.RegistryVersion, stored.RegistryVersion) > 0 || crossCheck) {
+		missing, p, err := verifyRecordedTransition(stored, activeReg, state, stateDir, *lifetime, *migration, *agilityAdvisory, *agilityAction, feedDate)
 		if err != nil {
 			fmt.Fprintf(stderr, "pqc watch: %v\n", err)
 			return 1
 		}
+		partial = p
 		seen := map[string]bool{}
 		for _, a := range newAlerts {
 			seen[watch.DedupKey(a)] = true
@@ -430,18 +454,17 @@ func runWatch(args []string) int {
 		}
 	}
 
-	// A history/alerts.json mismatch on a run about to report "no
-	// alerts" is worth a loud warning on its own: the history
-	// records alerts for the current version that the artifact
-	// does not hold. (When the verification above re-raised them,
-	// newAlerts is non-empty and this does not fire — the re-raise
-	// is the signal. It fires when the transition cannot be
-	// re-derived, e.g. the scan was re-scored past the recorded
-	// transition, so the old registry is no longer available from
-	// signed material: the tool warns rather than re-raising what
-	// it cannot recompute.)
-	if len(newAlerts) == 0 {
-		warnHistoryAlertsMismatch(stateDir, state, fileKeys)
+	// A partially verified transition (B2): only the most recent
+	// step was re-derived from signed material, and the prefix
+	// from the scan's version to the previous feed was not checked.
+	// Say so loudly, naming the unchecked span — a clean suffix
+	// must never launder an unchecked prefix. The run still
+	// proceeds (exit 0 when the verified suffix is clean), because
+	// refusing outright would break the legitimate lagging-scan
+	// flow; the warning and the scoped "no alerts" output below
+	// make the gap visible instead of silent.
+	if partial != nil {
+		fmt.Fprintf(stderr, "pqc watch: WARNING: the recorded transition from registry %s to registry %s was only partially verified from signed material: the %s -> %s step was not checked against signed material (only the previous feed's hash survives, not its bytes), so this run cannot confirm no weakening occurred in that step; re-scan under the current registry to fully verify, or delete the state directory %s to re-establish a baseline\n", stored.RegistryVersion, activeReg.Version, partial.From, partial.To, stateDir)
 	}
 
 	// A history/alerts.json mismatch on a run about to report "no
@@ -469,7 +492,15 @@ func runWatch(args []string) int {
 		state.FeedHash == watch.SemanticHash(activeReg.Model()) &&
 		(feedState == nil || feedState.LastError == state.LastFeedError) {
 		warnUnreadableAlerts(stateDir)
-		fmt.Fprintf(stdout, "pqc watch: checked registry %s (feed date %s): no alerts; %s (unchanged)\n", activeReg.Version, feedDate, fmtAgility(stateAgility(state)))
+		if partial != nil {
+			// B2: the "no alerts" claim is scoped to the step
+			// actually verified from signed material — it must
+			// not be read as a clean bill for the unchecked
+			// prefix step (warned about above).
+			fmt.Fprintf(stdout, "pqc watch: checked registry %s (feed date %s): no alerts in the verified step %s -> %s; the %s -> %s step was NOT checked against signed material (see warning above); %s (unchanged)\n", activeReg.Version, feedDate, partial.To, activeReg.Version, partial.From, partial.To, fmtAgility(stateAgility(state)))
+		} else {
+			fmt.Fprintf(stdout, "pqc watch: checked registry %s (feed date %s): no alerts; %s (unchanged)\n", activeReg.Version, feedDate, fmtAgility(stateAgility(state)))
+		}
 		return 0
 	}
 
@@ -528,7 +559,13 @@ func runWatch(args []string) int {
 		fmt.Fprintf(stdout, "pqc watch: checked registry %s (feed date %s): %d alert(s) — see alerts.json in %s\n", activeReg.Version, feedDate, len(newAlerts), stateDir)
 		return 1
 	}
-	fmt.Fprintf(stdout, "pqc watch: checked registry %s (feed date %s): no alerts; agility %d -> %d; %s\n", activeReg.Version, feedDate, oldRescored.Agility.Total, newRescored.Agility.Total, fmtAgility(newRescored.Agility))
+	if partial != nil {
+		// B2: same scoping as the no-op path — the "no alerts"
+		// claim covers only the verified suffix step.
+		fmt.Fprintf(stdout, "pqc watch: checked registry %s (feed date %s): no alerts in the verified step %s -> %s; the %s -> %s step was NOT checked against signed material (see warning above); agility %d -> %d; %s\n", activeReg.Version, feedDate, partial.To, activeReg.Version, partial.From, partial.To, oldRescored.Agility.Total, newRescored.Agility.Total, fmtAgility(newRescored.Agility))
+	} else {
+		fmt.Fprintf(stdout, "pqc watch: checked registry %s (feed date %s): no alerts; agility %d -> %d; %s\n", activeReg.Version, feedDate, oldRescored.Agility.Total, newRescored.Agility.Total, fmtAgility(newRescored.Agility))
+	}
 	return 0
 }
 
@@ -643,7 +680,16 @@ func storeHasFiles(storeDir string) bool {
 // caller establishes a baseline instead of diffing. Anything else
 // is a loud error: the old registry cannot be reconstructed, and
 // inventing a diff would manufacture assurance.
-func resolveWatchOldRegistry(stateDir string, state *watch.WatchState, stored model.ScanResult, activeReg *registry.Registry) (oldReg *registry.Registry, firstRun bool, err error) {
+//
+// bound is false exactly when the old side came from
+// last-registry.yaml but the signed-chain binding did not apply
+// to it (source "registry", or a recorded version the active feed
+// does not name as its predecessor); it is true when the binding
+// applied and matched, and when the old side is the embedded
+// registry. A false bound means the recorded diff stands on
+// unauthenticated bytes alone, so the caller must cross-check it
+// against signed material before reporting "no alerts".
+func resolveWatchOldRegistry(stateDir string, state *watch.WatchState, stored model.ScanResult, activeReg *registry.Registry) (oldReg *registry.Registry, firstRun bool, bound bool, err error) {
 	// Only with usable state is last-registry.yaml trusted. With
 	// missing or corrupt state it is skipped outright (B1): the
 	// recorded registry may be the only surviving half of a damaged
@@ -652,7 +698,7 @@ func resolveWatchOldRegistry(stateDir string, state *watch.WatchState, stored mo
 	if state != nil {
 		lastReg, ok, err := watch.LoadLastRegistry(stateDir)
 		if err != nil {
-			return nil, false, fmt.Errorf("%v — delete the state directory %s to re-establish a baseline", err, stateDir)
+			return nil, false, false, fmt.Errorf("%v — delete the state directory %s to re-establish a baseline", err, stateDir)
 		}
 		if ok {
 			// M1 (judge r3): the recorded registry is a diff
@@ -663,14 +709,14 @@ func resolveWatchOldRegistry(stateDir string, state *watch.WatchState, stored mo
 			// alert the watch exists to raise. An empty FeedHash
 			// cannot be verified, so it refuses too (fail-closed).
 			if state.FeedHash == "" || watch.SemanticHash(lastReg.Model()) != state.FeedHash {
-				return nil, false, fmt.Errorf("last-registry.yaml in %s does not match the feed hash recorded in watch-state.json (recorded hash %q) — the recorded registry was edited or replaced; delete the state directory %s to re-establish a baseline", stateDir, state.FeedHash, stateDir)
+				return nil, false, false, fmt.Errorf("last-registry.yaml in %s does not match the feed hash recorded in watch-state.json (recorded hash %q) — the recorded registry was edited or replaced; delete the state directory %s to re-establish a baseline", stateDir, state.FeedHash, stateDir)
 			}
 			// The recorded registry's own version must agree
 			// with the state's: the two are written together,
 			// so a disagreement is tampering (or a corrupt
 			// state), never a legitimate state.
 			if lastReg.Version != state.RegistryVersion {
-				return nil, false, fmt.Errorf("last-registry.yaml in %s records version %q but watch-state.json records %q — the recorded registry was replaced; delete the state directory %s to re-establish a baseline", stateDir, lastReg.Version, state.RegistryVersion, stateDir)
+				return nil, false, false, fmt.Errorf("last-registry.yaml in %s records version %q but watch-state.json records %q — the recorded registry was replaced; delete the state directory %s to re-establish a baseline", stateDir, lastReg.Version, state.RegistryVersion, stateDir)
 			}
 			// M1 (judge r4): bind the recorded registry to the
 			// SIGNED feed chain, not just to the recorded hash.
@@ -692,24 +738,37 @@ func resolveWatchOldRegistry(stateDir string, state *watch.WatchState, stored mo
 			// those the FeedHash check above is the binding,
 			// and the recorded-transition verification in
 			// runWatch is the backstop.
+			//
+			// bound reports whether the recorded old registry is
+			// anchored to the signed chain (B1, review r6): true
+			// when the previous_hash binding above applied and
+			// matched, or when the old side is the embedded
+			// registry (compiled in, trusted); false when the
+			// old side came from last-registry.yaml but the
+			// binding did not apply — an explicit --registry
+			// file, or a recorded version the active feed does
+			// not name as its predecessor. runWatch cross-checks
+			// an unbound old registry against signed material
+			// instead of trusting its diff alone.
 			if state.RegistrySource != "registry" && state.RegistrySource != "embedded" &&
 				activeReg.Feed != nil && activeReg.Feed.PreviousVersion != "" &&
 				activeReg.Feed.PreviousVersion == state.RegistryVersion {
 				lastBytes, rerr := os.ReadFile(filepath.Join(stateDir, watch.LastRegistryFile))
 				if rerr != nil {
-					return nil, false, fmt.Errorf("read last-registry.yaml in %s: %v", stateDir, rerr)
+					return nil, false, false, fmt.Errorf("read last-registry.yaml in %s: %v", stateDir, rerr)
 				}
 				sum := sha256.Sum256(lastBytes)
 				if hex.EncodeToString(sum[:]) != activeReg.Feed.PreviousHash {
-					return nil, false, fmt.Errorf("last-registry.yaml in %s does not match the signed feed chain: registry %s names %s as its predecessor with previous_hash %s, but the recorded registry hashes to %s — the recorded registry was replaced; delete the state directory %s to re-establish a baseline", stateDir, activeReg.Version, state.RegistryVersion, activeReg.Feed.PreviousHash, hex.EncodeToString(sum[:]), stateDir)
+					return nil, false, false, fmt.Errorf("last-registry.yaml in %s does not match the signed feed chain: registry %s names %s as its predecessor with previous_hash %s, but the recorded registry hashes to %s — the recorded registry was replaced; delete the state directory %s to re-establish a baseline", stateDir, activeReg.Version, state.RegistryVersion, activeReg.Feed.PreviousHash, hex.EncodeToString(sum[:]), stateDir)
 				}
+				bound = true
 			}
-			return lastReg, false, nil
+			return lastReg, false, bound, nil
 		}
 	}
 	embedded, err := registry.Load()
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	lastVersion := stored.RegistryVersion
 	if state != nil && state.RegistryVersion != "" {
@@ -721,12 +780,12 @@ func resolveWatchOldRegistry(stateDir string, state *watch.WatchState, stored mo
 	// before the embedded fallback, which would otherwise also
 	// match and turn the first run into a silent "no alerts".)
 	if state == nil && stored.RegistryVersion == activeReg.Version {
-		return nil, true, nil
+		return nil, true, false, nil
 	}
 	if embedded.Version == lastVersion {
-		return embedded, false, nil
+		return embedded, false, true, nil
 	}
-	return nil, false, fmt.Errorf("no prior registry state to compare against: the stored scan was scored under registry %s but no last-registry.yaml exists in %s and the embedded registry is %s — re-run pqc watch with --registry pointing at the registry the scan was scored under to establish a baseline", stored.RegistryVersion, stateDir, embedded.Version)
+	return nil, false, false, fmt.Errorf("no prior registry state to compare against: the stored scan was scored under registry %s but no last-registry.yaml exists in %s and the embedded registry is %s — re-run pqc watch with --registry pointing at the registry the scan was scored under to establish a baseline", stored.RegistryVersion, stateDir, embedded.Version)
 }
 
 // registrySource names where the active registry came from, for
@@ -766,6 +825,22 @@ func writeWatchStateAndRegistry(stateDir string, st *watch.WatchState, activeByt
 	return watch.RemoveLastRegistry(stateDir)
 }
 
+// PartialTransition is the span of a recorded transition that
+// could not be verified from signed material. From is the stored
+// scan's registry version, To is the previous feed's version: the
+// transition From -> To was NOT checked — only the suffix To ->
+// active was re-derived from signed material. A non-nil partial
+// means the run must disclose the unchecked span loudly and must
+// not report a bare "no alerts" for it (B2, review r6): a clean
+// suffix must never launder an unchecked prefix. The run still
+// exits 0 when the verified suffix is clean — refusing outright
+// would break the legitimate lagging-scan flow — but the warning
+// and the scoped output make the gap visible instead of silent.
+type PartialTransition struct {
+	From string // stored scan's registry version (unchecked prefix start)
+	To   string // previous feed's version (checked suffix start)
+}
+
 // verifyRecordedTransition re-derives the transition the state
 // claims was already processed — from the stored scan's registry
 // version to the active registry — and returns the alerts it
@@ -779,18 +854,20 @@ func writeWatchStateAndRegistry(stateDir string, st *watch.WatchState, activeByt
 // registry, when it is the registry at the stored scan's version
 // (the common case — the scan was scored under the embedded
 // registry), else when it is the registry at the active feed's
-// previous version (a suffix check: the most recent step of the
-// transition. A downgrade in the unverified prefix — between the
-// scan's version and the previous feed — cannot be checked from
-// signed material, because only the previous feed's hash, not its
-// bytes, survives; that residual is stated in the README). When
-// neither resolves, the transition cannot be verified and an error
-// is returned: the caller refuses loudly rather than reporting
-// "no alerts" on an unverifiable claim.
-func verifyRecordedTransition(stored model.ScanResult, activeReg *registry.Registry, state *watch.WatchState, stateDir string, lifetime, migration, advisory, action int, feedDate string) ([]watch.Alert, error) {
+// previous version (a suffix check: only the most recent step of
+// the transition is re-derived). When the scan predates the
+// previous feed, the prefix between the scan's version and the
+// previous feed is unverifiable from signed material — only the
+// previous feed's hash, not its bytes, survives — and the returned
+// partial names that unchecked span, so the caller warns loudly
+// and scopes its "no alerts" output to the verified suffix.
+// When neither resolves, the transition cannot be verified and an
+// error is returned: the caller refuses loudly rather than
+// reporting "no alerts" on an unverifiable claim.
+func verifyRecordedTransition(stored model.ScanResult, activeReg *registry.Registry, state *watch.WatchState, stateDir string, lifetime, migration, advisory, action int, feedDate string) (missing []watch.Alert, partial *PartialTransition, err error) {
 	embedded, err := registry.Load()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var oldReg *registry.Registry
 	switch {
@@ -798,16 +875,25 @@ func verifyRecordedTransition(stored model.ScanResult, activeReg *registry.Regis
 		oldReg = embedded
 	case activeReg.Feed != nil && activeReg.Feed.PreviousVersion != "" && embedded.Version == activeReg.Feed.PreviousVersion:
 		oldReg = embedded
+		// Suffix check: only the most recent step (previous
+		// feed -> active) is re-derived. When the stored scan
+		// predates the previous feed, the prefix (scan ->
+		// previous feed) is unverifiable from signed material;
+		// name it so the caller discloses it loudly instead of
+		// reporting a bare "no alerts" for the whole transition.
+		if registry.CompareVersions(stored.RegistryVersion, activeReg.Feed.PreviousVersion) < 0 {
+			partial = &PartialTransition{From: stored.RegistryVersion, To: activeReg.Feed.PreviousVersion}
+		}
 	default:
-		return nil, fmt.Errorf("watch state claims registry %s but the stored scan was scored under %s, and neither the scan's registry nor the previous feed's registry is available from signed material (the embedded registry is %s) — the recorded transition cannot be verified; delete the state directory %s to re-establish a baseline (or re-scan under the current registry)", state.RegistryVersion, stored.RegistryVersion, embedded.Version, stateDir)
+		return nil, nil, fmt.Errorf("the transition from the stored scan's registry %s to the active registry %s cannot be verified from signed material: neither the scan's registry nor the previous feed's registry is available (the embedded registry is %s) — the recorded state cannot be trusted to have processed this transition; delete the state directory %s to re-establish a baseline (or re-scan under the current registry)", stored.RegistryVersion, activeReg.Version, embedded.Version, stateDir)
 	}
 	oldRescored, _, err := rescoreResult(stored, oldReg, nil, lifetime, migration)
 	if err != nil {
-		return nil, fmt.Errorf("re-derive recorded transition: %v", err)
+		return nil, nil, fmt.Errorf("re-derive recorded transition: %v", err)
 	}
 	newRescored, diff, err := rescoreResult(stored, activeReg, oldReg.Model(), lifetime, migration)
 	if err != nil {
-		return nil, fmt.Errorf("re-derive recorded transition: %v", err)
+		return nil, nil, fmt.Errorf("re-derive recorded transition: %v", err)
 	}
 	decided, err := watch.DecideAlerts(watch.DecideInput{
 		Changes:         diff,
@@ -820,10 +906,9 @@ func verifyRecordedTransition(stored model.ScanResult, activeReg *registry.Regis
 		FeedDate:        feedDate,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("re-derive recorded transition: %v", err)
+		return nil, nil, fmt.Errorf("re-derive recorded transition: %v", err)
 	}
 	raised := watch.RaisedAlerts(state, stateDir)
-	var missing []watch.Alert
 	for _, a := range decided {
 		if !raised[watch.DedupKey(a)] {
 			missing = append(missing, a)
@@ -832,7 +917,7 @@ func verifyRecordedTransition(stored model.ScanResult, activeReg *registry.Regis
 	if len(missing) > 0 {
 		fmt.Fprintf(stderr, "pqc watch: WARNING: the recorded transition to registry %s was never raised: %d alert(s) it warranted are not recorded in both the alert history and alerts.json — re-raising them; the watch state may have been edited\n", activeReg.Version, len(missing))
 	}
-	return missing, nil
+	return missing, partial, nil
 }
 
 // warnHistoryAlertsMismatch warns loudly when the alert history
@@ -888,14 +973,20 @@ func alertLine(a watch.Alert, diff []registry.RegistryChange, feedState *registr
 		if !containsAlertAlg(a, c.Algorithm) {
 			continue
 		}
-		for _, fc := range c.Changes {
-			moves = append(moves, fmt.Sprintf("%s %s -> %s", fc.Field, fc.Old, fc.New))
-		}
-		if c.Kind == "added" || c.Kind == "removed" {
-			moves = append(moves, fmt.Sprintf("%s %s", c.Kind, c.Algorithm))
+		if d := c.Detail(); d != "" {
+			moves = append(moves, d)
 		}
 	}
 	detail := strings.Join(moves, "; ")
+	if detail == "" {
+		// m2: a re-raised alert's deciding diff is not the diff
+		// being printed (the main diff is empty — e.g. a forged
+		// last-registry.yaml matching the active registry), so
+		// the description would print empty. The alert carries
+		// its decided change's description (set by DecideAlerts)
+		// — fall back to it.
+		detail = a.Detail
+	}
 	if a.Type == watch.AlertFamilyWeakening {
 		detail = fmt.Sprintf("family %s weakened: %s", a.Family, strings.Join(a.AffectedAlgorithms, ", "))
 	}
