@@ -14,6 +14,9 @@
 //	pqc check --baseline file [--baseline-ref ref] [--allow-baseline-change] [--allow-status-override] [--policy file] [--registry file] <root>
 //	pqc diff --baseline file [--baseline-ref ref] [--allow-baseline-change] [--registry file] <root>
 //	pqc report --scan file [--out dir]
+//	pqc registry update <path-or-url> [--store dir] [--verify-key file] [--allow-feed-gap]
+//	pqc rescore --scan file [--registry file] [--store dir] [--old-registry file] [--out dir]
+//	pqc watch --scan file [--state dir] [--store dir] [--registry file] [--verify-key file]
 //	pqc version
 //
 // Exit codes: scan 0 (always, unless an error occurs); check 1 if the
@@ -40,8 +43,8 @@ import (
 	"github.com/tamtunnel/pqc-scan/internal/score"
 )
 
-// Version is the CLI version (v0.1 thin slice).
-const Version = "0.1.0"
+// Version is the CLI version (v1.1: scanner + watch).
+const Version = "1.1.0"
 
 var (
 	stdout io.Writer = os.Stdout
@@ -52,7 +55,7 @@ func main() {
 	os.Exit(run(os.Args[1:]))
 }
 
-const usageText = `pqc — read-only post-quantum cryptography scanner (v0.1 thin slice)
+const usageText = `pqc — read-only post-quantum cryptography scanner (v1.1: scanner + watch)
 
 Usage:
   pqc scan <root> [--out dir] [--personal] [--policy file] [--lifetime N] [--migration N] [--hosts h1,h2] [--registry file]
@@ -60,6 +63,9 @@ Usage:
   pqc check --baseline file [--baseline-ref ref] [--allow-baseline-change] [--allow-status-override] [--policy file] [--registry file] <root>
   pqc diff --baseline file [--baseline-ref ref] [--allow-baseline-change] [--registry file] <root>
   pqc report --scan file [--out dir]
+  pqc registry update <path-or-url> [--store dir] [--verify-key file] [--allow-feed-gap]
+  pqc rescore --scan file [--registry file] [--store dir] [--old-registry file] [--out dir]
+  pqc watch --scan file [--state dir] [--store dir] [--registry file] [--verify-key file]
   pqc version
   pqc help
 
@@ -103,6 +109,23 @@ report  regenerate cbom.json, report.md, report.html and board.html from
         a saved scan JSON file (model.ScanResult JSON). --cbom is a
         deprecated alias for --scan; pass the scan.json, never a
         CycloneDX cbom.json.
+registry update
+        verify a signed registry feed (signature, version monotonicity,
+        hash chain, strict parsing, no inventory algorithm removed, no
+        future date) and install it as the active registry in the feed
+        store (default $HOME/.pqc). A local path makes no network call;
+        a URL is fetched only when the user passes one. A refused feed
+        keeps the old registry.
+rescore re-run Mosca + agility + planner on a STORED scan.json with a
+        (new) registry, without re-scanning or re-probing; writes
+        re-scored outputs plus rescore-diff.json into --out (default
+        rescore/ next to the input — the input is never overwritten).
+watch   one-shot check: re-score a stored scan against the active
+        registry, compare with the last recorded state, write an alert
+        file if something material moved, exit 1 on alert, 0 on
+        "checked, nothing moved". The schedule is the user's (CI
+        schedule, cron, human). The watch re-scores known inventory;
+        it does not discover new findings — run pqc scan first.
 version print the version.
 `
 
@@ -126,6 +149,12 @@ func run(args []string) int {
 		return runDiff(args[1:])
 	case "report":
 		return runReport(args[1:])
+	case "registry":
+		return runRegistry(args[1:])
+	case "rescore":
+		return runRescore(args[1:])
+	case "watch":
+		return runWatch(args[1:])
 	case "version":
 		fmt.Fprintf(stdout, "pqc version %s (read-only scanner; stdlib only)\n", Version)
 		return 0

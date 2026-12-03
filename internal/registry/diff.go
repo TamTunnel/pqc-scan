@@ -1,0 +1,144 @@
+// Semantic registry diff.
+//
+// Diff compares two registries field by field and reports only
+// material moves: status, confidence, family, role, swap cost,
+// deprecation/disallowance dates, and replacement-candidate sets
+// (IDs and families, in registry order — a reorder is a change).
+// Cosmetic edits produce no entry at all: note text (including
+// replacement-candidate notes), size_notes, confidence_source /
+// confidence_date wording, assumption and standard strings are not
+// semantic, so a reformatted or reworded registry with identical
+// semantics diffs to nothing (ASSESSMENT-watch-v1.1 §5: routine edits
+// never alert). Added and removed algorithms are entries too — the
+// caller decides whether an addition matters (an added algorithm
+// nothing uses is noise); a removal of an inventory algorithm is a
+// hard error upstream (rescoreResult, W-12), never a silent drop.
+//
+// The result is sorted by algorithm ID, so the same two registries
+// always produce the same diff bytes (W-18).
+package registry
+
+import (
+	"sort"
+	"strings"
+
+	"github.com/tamtunnel/pqc-scan/internal/model"
+)
+
+// FieldChange is one semantic field that moved on one algorithm.
+type FieldChange struct {
+	Field string `json:"field"` // status | confidence | family | role | swap_cost | deprecated_after | disallowed_after | replacement_candidates
+	Old   string `json:"old"`
+	New   string `json:"new"`
+}
+
+// RegistryChange is one algorithm's semantic move between two
+// registries. Kind is "changed", "added" or "removed". For "changed",
+// Changes lists the material fields that moved (sorted by field);
+// Family/Status/Confidence/ConfidenceSource/ConfidenceDate carry the
+// NEW entry's values (the OLD entry's for "removed", the new entry's
+// for "added"), so an alert can cite the current state and its
+// provenance without a second lookup.
+type RegistryChange struct {
+	Algorithm        string        `json:"algorithm"`
+	Kind             string        `json:"kind"` // changed | added | removed
+	Changes          []FieldChange `json:"changes,omitempty"`
+	Family           string        `json:"family,omitempty"`
+	Status           string        `json:"status,omitempty"`
+	Confidence       string        `json:"confidence,omitempty"`
+	ConfidenceSource string        `json:"confidence_source,omitempty"`
+	ConfidenceDate   string        `json:"confidence_date,omitempty"`
+}
+
+// Diff returns the semantic diff of old vs new, sorted by algorithm
+// ID. It returns nil when either registry is nil or when nothing
+// material moved. A nil old registry means "no baseline to diff
+// against" — the caller reports the diff as unavailable rather than
+// inventing one.
+func Diff(old, new *model.Registry) []RegistryChange {
+	if old == nil || new == nil {
+		return nil
+	}
+	oldByID := make(map[string]model.AlgorithmEntry, len(old.Algorithms))
+	for _, e := range old.Algorithms {
+		oldByID[e.ID] = e
+	}
+	newByID := make(map[string]model.AlgorithmEntry, len(new.Algorithms))
+	for _, e := range new.Algorithms {
+		newByID[e.ID] = e
+	}
+	ids := make(map[string]bool, len(oldByID)+len(newByID))
+	for id := range oldByID {
+		ids[id] = true
+	}
+	for id := range newByID {
+		ids[id] = true
+	}
+	sortedIDs := make([]string, 0, len(ids))
+	for id := range ids {
+		sortedIDs = append(sortedIDs, id)
+	}
+	sort.Strings(sortedIDs)
+
+	var out []RegistryChange
+	for _, id := range sortedIDs {
+		o, inOld := oldByID[id]
+		n, inNew := newByID[id]
+		switch {
+		case inOld && !inNew:
+			out = append(out, RegistryChange{
+				Algorithm: id, Kind: "removed",
+				Family: o.Family, Status: o.Status, Confidence: o.Confidence,
+				ConfidenceSource: o.ConfidenceSource, ConfidenceDate: o.ConfidenceDate,
+			})
+		case !inOld && inNew:
+			out = append(out, RegistryChange{
+				Algorithm: id, Kind: "added",
+				Family: n.Family, Status: n.Status, Confidence: n.Confidence,
+				ConfidenceSource: n.ConfidenceSource, ConfidenceDate: n.ConfidenceDate,
+			})
+		default:
+			if changes := diffEntry(o, n); len(changes) > 0 {
+				out = append(out, RegistryChange{
+					Algorithm: id, Kind: "changed", Changes: changes,
+					Family: n.Family, Status: n.Status, Confidence: n.Confidence,
+					ConfidenceSource: n.ConfidenceSource, ConfidenceDate: n.ConfidenceDate,
+				})
+			}
+		}
+	}
+	return out
+}
+
+// diffEntry compares the material fields of one algorithm's old and
+// new entries. The returned changes are sorted by field name.
+func diffEntry(old, new model.AlgorithmEntry) []FieldChange {
+	var out []FieldChange
+	add := func(field, o, n string) {
+		if o != n {
+			out = append(out, FieldChange{Field: field, Old: o, New: n})
+		}
+	}
+	add("status", old.Status, new.Status)
+	add("confidence", old.Confidence, new.Confidence)
+	add("family", old.Family, new.Family)
+	add("role", strings.Join(old.Role, ", "), strings.Join(new.Role, ", "))
+	add("swap_cost", old.SwapCost, new.SwapCost)
+	add("deprecated_after", old.DeprecatedAfter, new.DeprecatedAfter)
+	add("disallowed_after", old.DisallowedAfter, new.DisallowedAfter)
+	add("replacement_candidates", candidateSignature(old.ReplacementCandidates), candidateSignature(new.ReplacementCandidates))
+	sort.Slice(out, func(i, j int) bool { return out[i].Field < out[j].Field })
+	return out
+}
+
+// candidateSignature renders a replacement-candidate list as one
+// comparable string: ordered "id(family)" pairs. Order is part of
+// the signature (a reorder changes the primary replacement); note
+// text is not (a reworded note changes nothing semantic).
+func candidateSignature(cands []model.ReplacementCandidate) string {
+	parts := make([]string, 0, len(cands))
+	for _, c := range cands {
+		parts = append(parts, c.ID+"("+c.Family+")")
+	}
+	return strings.Join(parts, ", ")
+}

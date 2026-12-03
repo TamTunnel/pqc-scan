@@ -1,0 +1,76 @@
+# pqc-scan watch CI: re-score the known inventory against the current
+# registry on a schedule, and fail when something material moved.
+#
+# Shape (ASSESSMENT-watch-v1.1 §2, W-19): `pqc scan` first — the watch
+# never discovers new findings — then `pqc watch` against the STORED
+# scan. The stored scan here is the committed baseline.json (scored
+# under the registry version it records), NOT the fresh scan: the fresh
+# scan is always scored under the registry built into the binary, so
+# it can never show registry drift. Watching baseline.json is what
+# makes a registry edit in a PR, or a new feed release, visible.
+#
+# State: ./pqc-watch-state persists across runs via actions/cache, so
+# the watch de-duplicates (one alert per registry version + affected
+# set) instead of alerting forever. If the cache is ever lost, the
+# watch re-establishes its baseline from the embedded registry and
+# re-alerts from scratch (safe direction — it never reports "nothing
+# moved" from an empty state). The registry is the one built into the
+# binary from internal/registry/algorithms.yaml at HEAD; a feed
+# installed with `pqc registry update` would replace it via the store,
+# which this workflow does not use.
+#
+# On an alert the job fails and alerts.json is uploaded as an artifact.
+# A run with no alert passes. The rescore diff is always uploaded so a
+# "no alert" run is still auditable.
+name: pqc-watch
+
+on:
+  schedule:
+    - cron: "0 9 * * 1" # Mondays 09:00 UTC
+  workflow_dispatch:
+  push:
+    paths:
+      - "internal/registry/algorithms.yaml"
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+
+      - name: Build pqc
+        run: go build -o pqc ./cmd/pqc
+
+      - name: Scan repository (fresh inventory, for the record)
+        run: ./pqc scan . --out ./pqc-out
+
+      - name: Restore watch state
+        uses: actions/cache@v4
+        with:
+          path: pqc-watch-state
+          key: pqc-watch-state-v1
+
+      - name: Re-score the committed baseline against the current registry
+        run: ./pqc rescore --scan baseline.json --out ./pqc-rescore
+
+      - name: Watch for material registry moves
+        run: ./pqc watch --scan baseline.json --state ./pqc-watch-state
+
+      - name: Upload rescore diff
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rescore-diff
+          path: pqc-rescore/rescore-diff.json
+
+      - name: Upload alerts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: watch-alerts
+          path: pqc-watch-state/alerts.json

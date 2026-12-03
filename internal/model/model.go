@@ -67,7 +67,23 @@ type SkippedDir struct {
 // Registry is the versioned algorithms.yaml (v2 schema).
 type Registry struct {
 	Version    string           `yaml:"version" json:"version"`
+	Feed       *FeedManifest    `yaml:"feed,omitempty" json:"feed,omitempty"`
 	Algorithms []AlgorithmEntry `yaml:"algorithms" json:"algorithms"`
+}
+
+// FeedManifest is the signed-feed manifest (v1.1 watch). It is the
+// only model.go addition for the watch, added by agreement with the
+// coordinator: the feed is the registry YAML itself plus this one
+// top-level block, so the strict parser never has to learn a
+// signature block. Feed is nil for registries with no feed block
+// (including the embedded v0.1 registry) — behaviour unchanged.
+// When present, Feed.Version must equal Registry.Version (enforced
+// by the strict parser in internal/registry).
+type FeedManifest struct {
+	Version         string `yaml:"version" json:"version"`
+	Date            string `yaml:"date" json:"date"`                         // YYYY-MM-DD, the feed's publication date
+	PreviousVersion string `yaml:"previous_version" json:"previous_version"` // "" for a genesis feed
+	PreviousHash    string `yaml:"previous_hash" json:"previous_hash"`       // SHA-256 hex of the previous feed's exact bytes ("" for a genesis feed)
 }
 
 type ReplacementCandidate struct {

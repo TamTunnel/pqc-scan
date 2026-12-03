@@ -11,11 +11,16 @@
 // third-party dependencies, so this package implements a small strict parser
 // for exactly the YAML subset used by algorithms.yaml:
 //
-//   - top-level "key: value" mappings (keys: version, algorithms only)
+//   - top-level "key: value" mappings (keys: version, feed, algorithms only)
 //   - block sequences ("- id: ..." items)
 //   - "key: value" scalars (plain, double-quoted, single-quoted)
 //   - inline flow maps "{id: ..., family: ..., note: ...}"
 //   - inline flow lists "[a, b]"
+//
+// The "feed:" top-level key (v1.1 watch) is a block mapping with
+// exactly four scalar fields — version, date, previous_version,
+// previous_hash — parsed by parseFeedBlock. A feed block is optional;
+// when present, its version must equal the registry's version.
 //
 // Anything else (tabs, anchors, tags, block scalars, flow maps spanning
 // lines, unknown keys/fields, duplicate keys/ids) is rejected with an error.
@@ -136,7 +141,15 @@ func Lookup(reg *model.Registry, id string) (model.AlgorithmEntry, bool) {
 // --- strict YAML-subset parser ---
 
 var (
-	allowedTopKeys = map[string]bool{"version": true, "algorithms": true}
+	allowedTopKeys = map[string]bool{"version": true, "feed": true, "algorithms": true}
+	// allowedFeedKeys is the exact field set of the feed manifest
+	// block. Unknown fields are rejected, duplicates are rejected,
+	// and all four must be present (previous_version /
+	// previous_hash may be empty strings, for a genesis feed).
+	allowedFeedKeys = map[string]bool{
+		"version": true, "date": true,
+		"previous_version": true, "previous_hash": true,
+	}
 	allowedAlgKeys = map[string]bool{
 		"id": true, "family": true, "assumption": true, "standard": true,
 		"status": true, "confidence": true, "confidence_source": true,
@@ -211,6 +224,15 @@ func parseRegistry(b []byte) (*model.Registry, error) {
 				return nil, err
 			}
 			reg.Version = v
+		case "feed":
+			if hasVal {
+				return nil, fmt.Errorf("line %d: feed must be a block mapping, not a scalar", ln.num)
+			}
+			fm, err := p.parseFeedBlock()
+			if err != nil {
+				return nil, err
+			}
+			reg.Feed = fm
 		case "algorithms":
 			if hasVal {
 				return nil, fmt.Errorf("line %d: algorithms must be a block sequence, not a scalar", ln.num)
@@ -224,6 +246,12 @@ func parseRegistry(b []byte) (*model.Registry, error) {
 	}
 	if reg.Version == "" {
 		return nil, fmt.Errorf("registry: missing required top-level key \"version\"")
+	}
+	// The manifest is the feed's identity: its version must be the
+	// registry's version. Checked here (after the loop) so the two
+	// keys may appear in either order in the file.
+	if reg.Feed != nil && reg.Feed.Version != reg.Version {
+		return nil, fmt.Errorf("registry: feed version %q does not match registry version %q", reg.Feed.Version, reg.Version)
 	}
 	if len(reg.Algorithms) == 0 {
 		return nil, fmt.Errorf("registry: missing or empty required top-level key \"algorithms\"")
@@ -471,6 +499,70 @@ func parseFlowMap(s string, lineNum int) (map[string]string, error) {
 	return out, nil
 }
 
+// parseFeedBlock parses the block mapping under "feed:". The block
+// holds exactly the four manifest fields; all four must be present
+// (previous_version / previous_hash may be empty, for a genesis
+// feed with no predecessor). Unknown fields, duplicate fields and
+// non-scalar values are rejected.
+func (p *parser) parseFeedBlock() (*model.FeedManifest, error) {
+	if p.pos >= len(p.lines) {
+		return nil, fmt.Errorf("feed: empty block mapping")
+	}
+	indent := p.lines[p.pos].indent
+	if indent == 0 {
+		return nil, fmt.Errorf("line %d: feed fields must be indented", p.lines[p.pos].num)
+	}
+	fm := &model.FeedManifest{}
+	seen := map[string]bool{}
+	for p.pos < len(p.lines) {
+		ln := p.lines[p.pos]
+		if ln.indent != indent {
+			break
+		}
+		fkey, fval, fhas, err := splitKeyValue(ln.text)
+		if err != nil {
+			return nil, fmt.Errorf("line %d: %w", ln.num, err)
+		}
+		if !allowedFeedKeys[fkey] {
+			return nil, fmt.Errorf("line %d: unknown feed field %q", ln.num, fkey)
+		}
+		if seen[fkey] {
+			return nil, fmt.Errorf("line %d: duplicate feed field %q", ln.num, fkey)
+		}
+		seen[fkey] = true
+		if !fhas {
+			return nil, fmt.Errorf("line %d: feed field %q requires a scalar value", ln.num, fkey)
+		}
+		v, err := parseScalar(fval, ln.num)
+		if err != nil {
+			return nil, err
+		}
+		switch fkey {
+		case "version":
+			fm.Version = v
+		case "date":
+			fm.Date = v
+		case "previous_version":
+			fm.PreviousVersion = v
+		case "previous_hash":
+			fm.PreviousHash = v
+		}
+		p.pos++
+	}
+	for _, k := range []string{"version", "date", "previous_version", "previous_hash"} {
+		if !seen[k] {
+			return nil, fmt.Errorf("feed: missing required field %q", k)
+		}
+	}
+	if fm.Version == "" {
+		return nil, fmt.Errorf("feed: field \"version\" must not be empty")
+	}
+	if fm.Date == "" {
+		return nil, fmt.Errorf("feed: field \"date\" must not be empty")
+	}
+	return fm, nil
+}
+
 // parseAlgorithmList parses the block sequence under "algorithms:".
 func (p *parser) parseAlgorithmList() ([]model.AlgorithmEntry, error) {
 	if p.pos >= len(p.lines) {
@@ -667,6 +759,16 @@ func validateEntry(e model.AlgorithmEntry) error {
 	}
 	if e.Confidence != "" && !allowedConfidences[e.Confidence] {
 		return fmt.Errorf("algorithm %q has unknown confidence %q", e.ID, e.Confidence)
+	}
+	// A confidence value without a source is a label, not evidence
+	// (assessment §6 / W-11): the watch's alerts cite sources, so a
+	// feed entry carrying confidence but no confidence_source or
+	// confidence_date is refused at load. Entries with no confidence
+	// value need no source. This is a strict-parser rule, so it
+	// applies to every registry load (scan --registry included),
+	// not only to signed feeds.
+	if e.Confidence != "" && (e.ConfidenceSource == "" || e.ConfidenceDate == "") {
+		return fmt.Errorf("algorithm %q has confidence %q but no confidence_source or confidence_date", e.ID, e.Confidence)
 	}
 	if e.SwapCost != "" && !allowedSwapCosts[e.SwapCost] {
 		return fmt.Errorf("algorithm %q has unknown swap_cost %q", e.ID, e.SwapCost)

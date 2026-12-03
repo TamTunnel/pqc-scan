@@ -91,6 +91,102 @@ certificates, code or traffic. In minutes it produces:
 It never claims a system is "quantum-safe" after migration. ML-KEM is
 the current approved replacement, not a final endpoint.
 
+## The watch — continuous re-scoring (v1.1)
+
+The registry is the single source of truth, and it changes: a new
+weakness lowers confidence in a family, a replacement is demoted, a
+status moves to `watch`. The watch re-scores what you already
+inventoried against the new registry. It does **not** discover new
+findings — if the repo adds new RSA code, only a fresh `scan` sees
+it. Run `scan` first in CI, then `watch`, and never read "no alerts"
+as "the repo is clean": it means only "the known inventory did not
+get worse under the new registry".
+
+Three commands, no daemon, no server, no SaaS. The schedule is yours
+(a CI `schedule`, cron, a human re-running it after a feed update):
+
+- **`pqc registry update <path-or-url>`** — verify a signed registry
+  feed and install it as the active registry in the feed store
+  (default `$HOME/.pqc`). A local path makes no network call; a URL
+  is fetched only when the user passes one.
+- **`pqc rescore --scan scan.json [--registry file]`** — re-run Mosca
+  + agility + planner on the *stored* scan with the (new) registry,
+  without re-scanning or re-probing; writes re-scored outputs plus
+  `rescore-diff.json` into `rescore/` next to the input (the input is
+  never overwritten).
+- **`pqc watch --scan scan.json [--state dir]`** — one-shot check:
+  re-score against the active registry, compare with the last
+  recorded state, write an alert file if something material moved.
+  Exit 1 on alert, 0 on "checked, nothing moved". Alerting is exit
+  code + alert file + stdout only — no email, webhook, or
+  issue creation in the thin slice.
+
+**Registry feed trust model.** A feed is the registry YAML itself,
+plus a `feed:` manifest block (`version`, `date`, `previous_version`,
+`previous_hash`) and a detached Ed25519 signature in a sibling `.sig`
+file (base64, one line). `pqc registry update` verifies a feed before
+installing it, and refuses it loudly — naming the failed check,
+keeping the old registry — if any of six checks fails: (1) the
+signature verifies against the trusted key over the exact feed
+bytes; (2) the feed version is strictly greater than the last-applied
+version (a rolled-back feed is refused; the same version with
+different bytes is refused; the same version with identical bytes is
+a no-op error, not a silent success); (3) `previous_hash` matches the
+SHA-256 of the last-applied feed (chain continuity; `--allow-feed-gap`
+bypasses only this check, warns loudly, and the gap is recorded in
+`feed-state.json`); (4) the feed parses under the strict registry
+parser (unknown fields, bad replacement candidates, and a confidence
+value without `confidence_source`/`confidence_date` are load errors);
+(5) no algorithm in the user's inventory is removed; (6) the feed date
+is not more than 24h in the future. The store holds `registry.yaml`,
+`registry.yaml.sig`, and `feed-state.json`; loading verifies the
+registry file's hash against the recorded state, and a mismatch is a
+loud error, never silent use. `--verify-key <file>` verifies against
+an organisation's own key instead of the embedded maintainer key;
+the key fingerprint used is recorded in the state file.
+
+**Key rotation (pinned key, rotation via release).** The maintainer
+public key is pinned in the binary and published as `registry.pub`.
+Rotation ships a new binary carrying the new key, plus a signed
+rotation notice in the repo (signed by the old key, stating the new
+key's fingerprint and the reason). There is no in-feed key rotation:
+the embedded key is the only trusted key, so a feed signed by any
+other key fails check 1 unless `--verify-key` names that key —
+including a feed signed by a superseded key after a rotation notice.
+Known gap, stated plainly: if the signing key is compromised, users
+must upgrade the binary to get the new key, and a feed signed with
+the compromised key before the rotation lands is indistinguishable
+from a legitimate one — which is why the feed's date and the state's
+version monotonicity matter. The private key lives outside the repo
+and outside CI; signing is a manual maintainer step
+(`go run scripts/sign-feed.go --key <privkey-file> --in registry.yaml
+--out registry.yaml.sig`).
+
+**What alerts, and what never does.** Alert: a confidence drop or a
+status demotion on an algorithm the inventory uses or the plan
+recommends; a family-level weakening (every entry of a family moving
+down — one event, not N); an agility drop of 5 points or more; a
+replacement candidate the plan relies on being removed or demoted.
+Noise, never an alert: note-text edits, a new algorithm nothing uses,
+a confidence *increase*, a status improvement. The diff is semantic,
+not textual — a reformatted YAML with identical semantics produces
+no alert. Alerts are de-duplicated once per (registry version,
+affected set), and carry two severities: **Advisory** (confidence
+drop or `watch` status, agility drop 5–14: "re-plan, no emergency")
+and **Action** (status `degraded`/`deprecated`/`disallowed`, family
+weakening, agility drop ≥ 15: "the plan's destination just moved").
+Every alert cites its registry version, confidence source,
+confidence date, and feed date. The "no alerts" output always prints
+the registry version and date checked — never a bare "OK".
+
+**The feed is only as fresh as the maintainer.** The maintainer
+(TamTunnel) publishes a new feed when new evidence is assessed; no
+fixed cadence is promised. The watch always prints the registry
+version and date it checked against, so staleness is visible, not
+hidden. A human maintainer reads the external world (NIST, CIRG,
+papers, CVEs) and turns it into registry edits; the tool never
+auto-ingests prose and never parses the news.
+
 ## Quick start
 
 ```sh
@@ -115,6 +211,11 @@ cp ./pqc-out/scan.json baseline.json
 # Regenerate reports from a saved scan (--scan is primary;
 # --cbom is a deprecated alias for the same flag)
 ./pqc report --scan ./pqc-out/scan.json --out ./pqc-out
+
+# Watch: install a signed registry feed, re-score a stored scan, check for alerts
+./pqc registry update registry-2.0.2.yaml
+./pqc rescore --scan ./pqc-out/scan.json
+./pqc watch --scan ./pqc-out/scan.json --state ./pqc-out
 ```
 
 `pqc scan` always exits 0 unless an error occurs. `pqc check` exits 1
@@ -294,7 +395,11 @@ plus a test — no scorer/planner/policy code change.
 
 **Can I run it in CI?** Yes — that is the point. See `.github/
 workflows/pqc.yml` for an example that builds the binary, runs
-`pqc scan .` and gates with `pqc check` on pull requests.
+`pqc scan .` and gates with `pqc check` on pull requests. For the
+watch, `.github/workflows/pqc-watch.yml` runs on a schedule: `scan`
+first (the watch never discovers new findings), then `pqc watch`
+against the stored scan with the state persisted across runs; on an
+alert the job fails and `alerts.json` is uploaded as an artifact.
 
 ## Residual risks
 
