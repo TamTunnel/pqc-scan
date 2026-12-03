@@ -1,6 +1,7 @@
 package probe
 
 import (
+	"bufio"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -8,13 +9,202 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"fmt"
+	"io"
 	"math/big"
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
+
+var (
+	testCACert *x509.Certificate
+	testCAKey  *ecdsa.PrivateKey
+)
+
+// TestMain generates one test CA for the whole package and points Go's
+// system-root loader at it via SSL_CERT_FILE. crypto/x509 caches the
+// system roots ONCE per process (the same class of per-process stdlib
+// cache as http.ProxyFromEnvironment's proxy function, which the M4
+// test documents), so every test leaf must chain to this one CA: a
+// per-test CA would verify in the first test that loads the roots and
+// fail with "unknown authority" in every later test.
+func TestMain(m *testing.M) {
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		panic(err)
+	}
+	caTpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "pqc-scan-test-ca"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		IsCA:                  true,
+		KeyUsage:              x509.KeyUsageCertSign,
+		BasicConstraintsValid: true,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTpl, caTpl, &caKey.PublicKey, caKey)
+	if err != nil {
+		panic(err)
+	}
+	testCACert, err = x509.ParseCertificate(caDER)
+	if err != nil {
+		panic(err)
+	}
+	testCAKey = caKey
+	dir, err := os.MkdirTemp("", "pqc-scan-probe-test-ca")
+	if err != nil {
+		panic(err)
+	}
+	caPath := filepath.Join(dir, "ca.pem")
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER})
+	if err := os.WriteFile(caPath, caPEM, 0600); err != nil {
+		panic(err)
+	}
+	if err := os.Setenv("SSL_CERT_FILE", caPath); err != nil {
+		panic(err)
+	}
+	os.Exit(m.Run())
+}
+
+// --- proxy-first dial (M4) ---
+//
+// ORDERING CONSTRAINT — read before moving this test: http.ProxyFromEnvironment
+// caches its proxy function ONCE per process (sync.Once in net/http,
+// Go 1.26). The first Probe call in the test process freezes whichever
+// proxy the environment names at that moment; later t.Setenv calls do
+// not change it. This test therefore MUST run before any other test in
+// this package that calls Probe, and it must not switch proxies by
+// changing the environment mid-test. Instead it uses one proxy whose
+// behaviour is flipped (splice vs refuse) while the URL stays the same,
+// so the cached lookup is irrelevant. If this test ever starts failing
+// with "proxy dial failed: unexpected EOF" after a reorder, check that
+// it is still the first Probe caller in the package.
+
+// startControllableProxy starts a minimal HTTP CONNECT proxy on
+// 127.0.0.1:0 that records every CONNECT target. While refuse is false
+// it answers 200 and splices the connection to targetAddr (ignoring
+// the requested target — a test double); while refuse is true it
+// answers 403 and closes. It returns the proxy address, a function
+// returning the CONNECT targets seen so far, and a function flipping
+// refuse.
+func startControllableProxy(t *testing.T, targetAddr string) (string, func() []string, func(bool)) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	var mu sync.Mutex
+	var targets []string
+	var refuse atomic.Bool
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				br := bufio.NewReader(c)
+				line, err := br.ReadString('\n')
+				if err != nil {
+					return
+				}
+				parts := strings.Fields(line)
+				if len(parts) < 2 || parts[0] != "CONNECT" {
+					return
+				}
+				mu.Lock()
+				targets = append(targets, parts[1])
+				mu.Unlock()
+				// Consume headers until the blank line.
+				for {
+					h, err := br.ReadString('\n')
+					if err != nil || h == "\r\n" || h == "\n" {
+						break
+					}
+				}
+				if refuse.Load() {
+					fmt.Fprint(c, "HTTP/1.1 403 Forbidden\r\n\r\n")
+					return
+				}
+				fmt.Fprint(c, "HTTP/1.1 200 OK\r\n\r\n")
+				up, err := net.Dial("tcp", targetAddr)
+				if err != nil {
+					return
+				}
+				defer up.Close()
+				done := make(chan struct{}, 2)
+				go func() { io.Copy(up, br); done <- struct{}{} }()
+				go func() { io.Copy(c, up); done <- struct{}{} }()
+				<-done
+				up.Close()
+				c.Close()
+				<-done
+			}(c)
+		}
+	}()
+	return ln.Addr().String(), func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), targets...)
+	}, refuse.Store
+}
+
+// TestProbeProxyFirst pins the M4 fix (REVIEW-v0.1): when HTTPS_PROXY
+// applies, the probe dials through the proxy FIRST — the environment's
+// egress path — instead of dialling direct. A direct dial of probe.test
+// cannot succeed (the name does not resolve and no listener exists),
+// so a successful probe plus one CONNECT record per handshake proves
+// proxy-first behaviour with no live network. Flipping the same proxy
+// to refuse then pins the fallback: the proxy is still tried first
+// (CONNECT recorded), the direct dial fails, and Probe reports an error.
+func TestProbeProxyFirst(t *testing.T) {
+	leaf := testCertsNamed(t, []string{"probe.test"}, nil)
+	serverAddr := startTestServer(t, serverConfig(leaf, []uint16{uint16(tls.X25519MLKEM768), uint16(tls.X25519)}, 0))
+	proxyAddr, targets, setRefuse := startControllableProxy(t, serverAddr)
+	t.Setenv("HTTPS_PROXY", "http://"+proxyAddr)
+	t.Setenv("NO_PROXY", "")
+
+	res, err := Probe("probe.test:8443")
+	if err != nil {
+		t.Fatalf("Probe via proxy error: %v", err)
+	}
+	if res.Classification != "hybrid" {
+		t.Errorf("Classification = %q, want hybrid (first=%q only=%q err=%q)", res.Classification, res.HybridFirstGroup, res.HybridOnlyGroup, res.Error)
+	}
+	got := targets()
+	if len(got) != 2 {
+		t.Fatalf("proxy saw %d CONNECTs, want 2 (one per handshake): %v", len(got), got)
+	}
+	for _, tgt := range got {
+		if tgt != "probe.test:8443" {
+			t.Errorf("CONNECT target = %q, want probe.test:8443", tgt)
+		}
+	}
+
+	t.Run("refusing proxy is still tried first, then direct fails", func(t *testing.T) {
+		setRefuse(true)
+		res, err := Probe("probe.test:8443")
+		if err == nil {
+			t.Errorf("Probe with refusing proxy returned nil error, want an error")
+		}
+		if res.Classification != "error" {
+			t.Errorf("Probe with refusing proxy Classification = %q, want error", res.Classification)
+		}
+		// The proxy was still tried first: one more CONNECT was
+		// recorded even though it refused.
+		if got := targets(); len(got) != 3 {
+			t.Errorf("proxy saw %d CONNECTs, want 3 (2 splice + 1 refuse): %v", len(got), got)
+		}
+	})
+}
 
 // --- classifier (pure function, no network) ---
 
@@ -50,52 +240,34 @@ func TestClassify(t *testing.T) {
 // Go's system-root loader at the CA via SSL_CERT_FILE, so Probe's full
 // verification succeeds against the local server.
 func testCerts(t *testing.T) tls.Certificate {
+	return testCertsNamed(t, []string{"localhost"}, []net.IP{net.ParseIP("127.0.0.1")})
+}
+
+// testCertsNamed is testCerts for an arbitrary server name. The M4
+// proxy test needs a leaf for a non-loopback hostname (probe.test):
+// ProxyFromEnvironment bypasses loopback hosts, so a localhost leaf
+// cannot prove proxy-first behaviour. The leaf is signed by the
+// package-wide test CA from TestMain (never a per-test CA — see there).
+func testCertsNamed(t *testing.T, dnsNames []string, ips []net.IP) tls.Certificate {
 	t.Helper()
-	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	caTpl := &x509.Certificate{
-		SerialNumber:          big.NewInt(1),
-		Subject:               pkix.Name{CommonName: "pqc-scan-test-ca"},
-		NotBefore:             time.Now().Add(-time.Hour),
-		NotAfter:              time.Now().Add(time.Hour),
-		IsCA:                  true,
-		KeyUsage:              x509.KeyUsageCertSign,
-		BasicConstraintsValid: true,
-	}
-	caDER, err := x509.CreateCertificate(rand.Reader, caTpl, caTpl, &caKey.PublicKey, caKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	caCert, err := x509.ParseCertificate(caDER)
-	if err != nil {
-		t.Fatal(err)
-	}
 	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
 	leafTpl := &x509.Certificate{
 		SerialNumber: big.NewInt(2),
-		Subject:      pkix.Name{CommonName: "localhost"},
-		DNSNames:     []string{"localhost"},
-		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+		Subject:      pkix.Name{CommonName: dnsNames[0]},
+		DNSNames:     dnsNames,
+		IPAddresses:  ips,
 		NotBefore:    time.Now().Add(-time.Hour),
 		NotAfter:     time.Now().Add(time.Hour),
 		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
-	leafDER, err := x509.CreateCertificate(rand.Reader, leafTpl, caCert, &leafKey.PublicKey, caKey)
+	leafDER, err := x509.CreateCertificate(rand.Reader, leafTpl, testCACert, &leafKey.PublicKey, testCAKey)
 	if err != nil {
 		t.Fatal(err)
 	}
-	caPath := filepath.Join(t.TempDir(), "ca.pem")
-	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER})
-	if err := os.WriteFile(caPath, caPEM, 0600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("SSL_CERT_FILE", caPath)
 	return tls.Certificate{Certificate: [][]byte{leafDER}, PrivateKey: leafKey}
 }
 
@@ -145,6 +317,46 @@ func serverConfig(leaf tls.Certificate, curves []uint16, maxVersion uint16) *tls
 		cfg.MaxVersion = maxVersion
 	}
 	return cfg
+}
+
+// singleGroupRejectingConfig returns a server config that mimics the
+// Dec 3 real-host behaviour (B1, REVIEW-v0.1): a hybrid-only offer
+// fails, while a multi-group offer containing a supported classical
+// group succeeds with the classical group preferred over hybrid.
+// Implemented with GetConfigForClient, which sees the client's offered
+// groups (ClientHelloInfo.SupportedCurves): the returned config offers
+// only the classical groups present in the client's offer, in server
+// preference order (X25519, P-256, P-384), and never the hybrid group.
+// When the offer contains no supported classical group (e.g.
+// hybrid-only), the config offers only X25519, so there is no common
+// group and the handshake fails — the single-group rejection. This is
+// stdlib-only behaviour shaping, not hand-rolled TLS: the handshake
+// itself is still crypto/tls.
+func singleGroupRejectingConfig(leaf tls.Certificate) *tls.Config {
+	base := &tls.Config{Certificates: []tls.Certificate{leaf}}
+	base.GetConfigForClient = func(hi *tls.ClientHelloInfo) (*tls.Config, error) {
+		c := &tls.Config{Certificates: []tls.Certificate{leaf}}
+		for _, pref := range []uint16{uint16(tls.X25519), uint16(tls.CurveP256), uint16(tls.CurveP384)} {
+			for _, offered := range hi.SupportedCurves {
+				if uint16(offered) != pref {
+					continue
+				}
+				switch pref {
+				case uint16(tls.X25519):
+					c.CurvePreferences = append(c.CurvePreferences, tls.X25519)
+				case uint16(tls.CurveP256):
+					c.CurvePreferences = append(c.CurvePreferences, tls.CurveP256)
+				case uint16(tls.CurveP384):
+					c.CurvePreferences = append(c.CurvePreferences, tls.CurveP384)
+				}
+			}
+		}
+		if len(c.CurvePreferences) == 0 {
+			c.CurvePreferences = append(c.CurvePreferences, tls.X25519)
+		}
+		return c, nil
+	}
+	return base
 }
 
 func TestProbeLocalServers(t *testing.T) {
@@ -238,6 +450,52 @@ func TestProbeLocalServers(t *testing.T) {
 			t.Errorf("TLSVersion = %q, want 1.2", res.TLSVersion)
 		}
 	})
+}
+
+// TestProbeDowngradeCeiling pins the B1 fix (REVIEW-v0.1): for a host
+// that rejects a hybrid-only offer, "downgrade-candidate" is the
+// ceiling — the probe must never report a proven "downgrade" there.
+// The server mimics the Dec 3 real hosts (google.com, cloudflare.com:
+// hybrid-only fails with handshake_failure from both a Go client and
+// OpenSSL 3.5.4, hybrid-first picks X25519, hybrid+P-256 picks P-256).
+// A multi-group offer containing hybrid cannot distinguish "supports
+// hybrid, prefers classical" from "no hybrid support" (both predict a
+// classical pick), so it must not upgrade the classification; only a
+// successful hybrid-only handshake may do that. If a future change
+// upgrades candidates to downgrades, this test fails.
+func TestProbeDowngradeCeiling(t *testing.T) {
+	leaf := testCerts(t)
+	addr := startTestServer(t, singleGroupRejectingConfig(leaf))
+	res, err := Probe(addr)
+	if err != nil {
+		t.Fatalf("Probe(single-group-rejecting server) returned error: %v (want nil error with downgrade-candidate classification)", err)
+	}
+	if res.HybridFirstGroup != "X25519" {
+		t.Errorf("HybridFirstGroup = %q, want X25519 (server prefers classical when both offered)", res.HybridFirstGroup)
+	}
+	if res.HybridOnlyGroup != "" {
+		t.Errorf("HybridOnlyGroup = %q, want empty (hybrid-only handshake must fail)", res.HybridOnlyGroup)
+	}
+	if res.Error == "" {
+		t.Error("Error is empty, want a note that the hybrid-only handshake failed")
+	}
+	if res.Classification != "downgrade-candidate" {
+		t.Errorf("Classification = %q, want downgrade-candidate: the ceiling for a host that rejects hybrid-only offers (first=%q only=%q err=%q)", res.Classification, res.HybridFirstGroup, res.HybridOnlyGroup, res.Error)
+	}
+	// The mimic must also reproduce the third real-host behaviour:
+	// [hybrid, P-256, P-384] succeeds and the server picks P-256
+	// (reviewer's /tmp/minprobe3.go, and OpenSSL 3.5 s_client, Dec 3).
+	// This validates the mimic's fidelity — the premise this test pins.
+	cfg := &tls.Config{ServerName: "localhost", MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13}
+	cfg.CurvePreferences = append(cfg.CurvePreferences, tls.X25519MLKEM768, tls.CurveP256, tls.CurveP384)
+	conn, err := tls.Dial("tcp", addr, cfg)
+	if err != nil {
+		t.Fatalf("dial [hybrid, P-256, P-384] to mimic server failed: %v (want success with P-256)", err)
+	}
+	defer conn.Close()
+	if g := negotiatedGroupID(conn.ConnectionState()); g != uint16(tls.CurveP256) {
+		t.Errorf("negotiated group for [hybrid, P-256, P-384] = %d, want CurveP256 (24)", g)
+	}
 }
 
 func TestProbeUnreachable(t *testing.T) {
