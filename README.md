@@ -308,7 +308,14 @@ never in any signed registry). No bounded in-design fix exists: the
 only unforgeable corroboration (this run's own decisions) cannot
 cover prefix-step alerts, as the honest HQC flow proves — a
 prefix-step alert's only witnesses are the history and the
-artifact, both writable by the forger.
+artifact, both writable by the forger. A phantom planted in
+`alerts.json` alone — no matching history entry — is refused by
+the span-preservation bound instead: on the version-advancing
+write, a prior alert inside the unchecked span stands only if
+the history corroborates it. (A phantom planted directly in the
+current version's file stands until re-scan — repeat runs
+preserve the file as-is — but is never named by the gap text and
+manufactures no silence.)
 A store whose files were edited, re-signed by another key, or rolled back
 after install is refused loudly, never silently used — and version
 monotonicity holds at load too: `watch` refuses a registry (store
