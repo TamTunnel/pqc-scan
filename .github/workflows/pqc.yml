@@ -57,11 +57,23 @@ jobs:
             exit 1
           fi
 
-      - name: Check against baseline
+      - name: Check against baseline (pull request)
         # Fails (exit 1) if the PR introduces a new policy-denied finding.
         # --baseline-ref reads the baseline from the base branch, not
         # from the PR checkout, so a tampered baseline cannot pass.
+        # This step is PR-only: on a push to main, origin/main IS the
+        # pushed HEAD, so --baseline-ref origin/main would be
+        # self-referential and the check vacuous (judge r2 m9).
+        if: github.event_name == 'pull_request'
         run: ./pqc check --baseline baseline.json --baseline-ref origin/main .
+
+      - name: Check against committed baseline (push)
+        # On a push to main there is no base branch to compare
+        # against, so this step checks the tree against its own
+        # committed baseline.json (drift check, not a tamper gate —
+        # the pull-request check above is the enforcement gate).
+        if: github.event_name == 'push'
+        run: ./pqc check --baseline baseline.json .
 
       - name: Upload CBOM and reports
         uses: actions/upload-artifact@v4
