@@ -26,7 +26,20 @@ present an immediate and widespread threat" to current cryptography —
 but that industry and government must "expeditiously upgrade our
 digital infrastructure". The NSA separately told National Security
 System owners to "immediately accelerate" the move. Eight large tech
-companies agreed the same day. At the same time, a November 30, 2026
+companies — Amazon, Anthropic, Apple, Cloudflare, Google, Microsoft,
+OpenAI, Oracle — jointly backed the US guidance to move to the NIST
+post-quantum standards "as soon as possible". Cloudflare CEO Matthew
+Prince went further: "Do not ignore this. Do not underestimate it.
+Yes, we were briefed on something. Yes, it's a big deal. No, we can't
+give you all the details yet. But it is urgent to move encrypted
+systems to post-quantum (maybe more appropriately called post-AI)
+standards" — and urged organisations to "assume anything that uses RSA
+or Elliptic Curve cryptography" is affected. That last part is his
+gloss, not a US Government statement: the joint statement names no
+algorithm, and the NSA names none as broken. And the signatories do
+not yet practise what they preach: on December 3, all eight still
+proved their identity with classical signatures — ECDSA P-256 on four,
+RSA-2048 on four, none with ML-DSA. At the same time, a November 30, 2026
 research result showed the new lattice maths itself can, in principle,
 be attacked — the attack needs vastly more computation than is
 plausible today, but confidence in any single replacement is no longer
