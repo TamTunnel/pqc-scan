@@ -24,10 +24,8 @@
 // alerts" output always prints the registry version and date
 // checked — never a bare "OK" (W-15).
 //
-// This file is NOT wired into main.go's switch/usage — the
-// coordinator wires it in. Contract for the wiring: runWatch
-// receives args[1:] of the top-level command, i.e. everything after
-// "watch".
+// Wired into main.go's switch (case "watch"). runWatch receives
+// args[1:] of the top-level command, i.e. everything after "watch".
 package main
 
 import (
@@ -188,13 +186,14 @@ func runWatch(args []string) int {
 	}
 
 	// Load state. Missing or corrupt state is fail-safe, never
-	// fail-silent: the run re-checks from the recorded registry and
-	// may re-alert (W-13).
+	// fail-silent: the run re-checks from the stored scan's registry
+	// version and may re-alert from scratch (W-13, B1).
+	// stateDamaged is true exactly when LoadState found no usable
+	// state (missing or corrupt); the WARNING is printed once the
+	// run knows it is not a genuine first run, so a first run does
+	// not warn about the state it is about to establish.
 	state, stateStatus, err := watch.LoadState(stateDir)
-	if err != nil {
-		fmt.Fprintf(stderr, "pqc watch: WARNING: watch state is missing or corrupt (%v); re-checking from the recorded registry — alerts may repeat\n", err)
-		state = nil
-	}
+	stateDamaged := stateStatus != watch.StateOK
 
 	// Resolve the old registry: last-registry.yaml first (the copy
 	// the last watch run used), else the embedded registry — but only
@@ -218,7 +217,7 @@ func runWatch(args []string) int {
 			AgilityComponents: watch.ComponentsOf(stored.Agility),
 			AlertHistory:      []watch.AlertHistoryEntry{},
 		}
-		if err := watch.WriteAlerts(stateDir, activeReg.Version, feedDate, nil); err != nil {
+		if err := writeAlertsPreserving(stateDir, activeReg.Version, feedDate, nil, stateDamaged); err != nil {
 			fmt.Fprintf(stderr, "pqc watch: %v\n", err)
 			return 1
 		}
@@ -228,6 +227,13 @@ func runWatch(args []string) int {
 		}
 		fmt.Fprintf(stdout, "pqc watch: baseline established for registry %s (feed date %s): no prior state to compare\n", activeReg.Version, feedDate)
 		return 0
+	}
+
+	// Damaged state on a non-first run is worth a warning on its own:
+	// the run re-checks from the stored scan's registry version and
+	// may repeat alerts it already raised.
+	if stateDamaged {
+		fmt.Fprintf(stderr, "pqc watch: WARNING: watch state is missing or corrupt; re-checking from the stored scan's registry version — alerts may repeat\n")
 	}
 
 	// Re-score both sides with the same flags, so the comparison is
@@ -273,13 +279,16 @@ func runWatch(args []string) int {
 
 	// A feed-verification failure recorded in the store is a
 	// distinct alert type, never conflated with a weakening alert —
-	// raised once per failure.
+	// raised once per failure. Its provenance is the failing check
+	// itself: a verification failure has no confidence source, so
+	// the alert cites feedState.LastError verbatim (m2) instead of
+	// the synthetic label "feed verification failure".
 	if feedState != nil && feedState.LastError != "" &&
 		(state == nil || state.LastFeedError != feedState.LastError) {
 		feAlert, aerr := watch.NewAlert(watch.AlertFeedVerificationFail, watch.SeverityAction,
 			activeReg.Version, feedDate, []string{}, "",
 			newRescored.Agility.Total, newRescored.Agility.Total,
-			"feed verification failure", feedDate)
+			"feed verification failure: "+feedState.LastError, feedDate)
 		if aerr != nil {
 			fmt.Fprintf(stderr, "pqc watch: %v\n", aerr)
 			return 1
@@ -301,7 +310,7 @@ func runWatch(args []string) int {
 	// Write everything before printing: a write failure exits 1
 	// without claiming alerts on stdout, and the next run re-derives
 	// the same alerts (state was not advanced).
-	if err := watch.WriteAlerts(stateDir, activeReg.Version, feedDate, newAlerts); err != nil {
+	if err := writeAlertsPreserving(stateDir, activeReg.Version, feedDate, newAlerts, stateDamaged); err != nil {
 		fmt.Fprintf(stderr, "pqc watch: %v\n", err)
 		return 1
 	}
@@ -392,24 +401,38 @@ func storeHasFiles(storeDir string) bool {
 }
 
 // resolveWatchOldRegistry establishes the registry the stored scan
-// was last checked against, for the semantic diff. last-registry.yaml
-// in the state directory wins (the copy the last watch run used).
-// Else the embedded registry — but only when its version matches the
-// last recorded version (state, else the stored scan's version): a
-// same-version registry is the same registry. When the current
-// registry version equals the stored scan's version and there is no
-// state at all, this is a genuine first run (firstRun=true): there
-// is nothing to compare against, so the caller establishes a
-// baseline instead of diffing. Anything else is a loud error: the
-// old registry cannot be reconstructed, and inventing a diff would
-// manufacture assurance.
+// was last checked against, for the semantic diff. With usable state,
+// last-registry.yaml in the state directory wins (the copy the last
+// watch run used). With missing or corrupt state (state == nil),
+// last-registry.yaml is UNTRUSTED and is not consulted at all: it
+// may be the surviving half of a damaged state pair, and trusting
+// it as the old side makes the diff empty and silences a prior
+// alert (B1). Instead the old side is resolved from the stored
+// scan's registry version — exactly as the whole-state-deletion
+// case does — so the run re-alerts from scratch, never from an
+// empty diff. Else the embedded registry — but only when its version
+// matches the last recorded version (state, else the stored scan's
+// version): a same-version registry is the same registry. When the
+// current registry version equals the stored scan's version and
+// there is no state at all, this is a genuine first run
+// (firstRun=true): there is nothing to compare against, so the
+// caller establishes a baseline instead of diffing. Anything else
+// is a loud error: the old registry cannot be reconstructed, and
+// inventing a diff would manufacture assurance.
 func resolveWatchOldRegistry(stateDir string, state *watch.WatchState, stored model.ScanResult, activeReg *registry.Registry) (oldReg *registry.Registry, firstRun bool, err error) {
-	lastReg, ok, err := watch.LoadLastRegistry(stateDir)
-	if err != nil {
-		return nil, false, fmt.Errorf("%v — delete the state directory %s to re-establish a baseline", err, stateDir)
-	}
-	if ok {
-		return lastReg, false, nil
+	// Only with usable state is last-registry.yaml trusted. With
+	// missing or corrupt state it is skipped outright (B1): the
+	// recorded registry may be the only surviving half of a damaged
+	// state pair, and diffing against it would report "nothing
+	// moved" for a registry that already alerted.
+	if state != nil {
+		lastReg, ok, err := watch.LoadLastRegistry(stateDir)
+		if err != nil {
+			return nil, false, fmt.Errorf("%v — delete the state directory %s to re-establish a baseline", err, stateDir)
+		}
+		if ok {
+			return lastReg, false, nil
+		}
 	}
 	embedded, err := registry.Load()
 	if err != nil {
@@ -431,6 +454,37 @@ func resolveWatchOldRegistry(stateDir string, state *watch.WatchState, stored mo
 		return embedded, false, nil
 	}
 	return nil, false, fmt.Errorf("no prior registry state to compare against: the stored scan was scored under registry %s but no last-registry.yaml exists in %s and the embedded registry is %s — re-run pqc watch with --registry pointing at the registry the scan was scored under to establish a baseline", stored.RegistryVersion, stateDir, embedded.Version)
+}
+
+// writeAlertsPreserving writes the new alert set — except that a run
+// whose state was missing or corrupt never clears the alert record:
+// when it derived no new alerts, the existing alerts.json (if it
+// parses and holds alerts) is the only surviving record of prior
+// alerts, so it is left in place and the run warns, instead of
+// being overwritten with an empty set (B1). A damaged-state run
+// that derived alerts writes them normally, and a run with usable
+// state writes normally in all cases.
+func writeAlertsPreserving(stateDir, registryVersion, feedDate string, alerts []watch.Alert, stateDamaged bool) error {
+	if stateDamaged && len(alerts) == 0 {
+		if existing, err := readAlertsFile(stateDir); err == nil && len(existing.Alerts) > 0 {
+			fmt.Fprintf(stderr, "pqc watch: WARNING: watch state was missing or corrupt; preserving %d prior alert(s) in alerts.json instead of clearing them\n", len(existing.Alerts))
+			return nil
+		}
+	}
+	return watch.WriteAlerts(stateDir, registryVersion, feedDate, alerts)
+}
+
+// readAlertsFile reads and parses alerts.json from the state directory.
+func readAlertsFile(stateDir string) (watch.AlertsFile, error) {
+	var af watch.AlertsFile
+	data, err := os.ReadFile(filepath.Join(stateDir, watch.AlertsJSONFileName))
+	if err != nil {
+		return af, err
+	}
+	if err := json.Unmarshal(data, &af); err != nil {
+		return af, fmt.Errorf("alerts.json is not valid JSON: %w", err)
+	}
+	return af, nil
 }
 
 // writeWatchStateAndRegistry persists the new state and the
