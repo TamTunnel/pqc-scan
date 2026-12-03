@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -330,5 +331,276 @@ func TestScanWithRegistryFile(t *testing.T) {
 	}
 	if !strings.Contains(errOut, "load registry") {
 		t.Errorf("missing --registry error = %q, want it to mention load registry", errOut)
+	}
+}
+
+// Judge M4 (end to end): an 8192-bit RSA key fails the gate — it is
+// RSA-8192, not an UNKNOWN-rsa that matches no deny pattern.
+func TestCheckDeniesRSA8192(t *testing.T) {
+	dir := seedRepo(t)
+	outDir := filepath.Join(dir, "out")
+	baselinePath := filepath.Join(dir, "baseline.json")
+	if code, _, errOut := capture(t, func() int {
+		return run([]string{"scan", "--out", outDir, dir})
+	}); code != 0 {
+		t.Fatalf("baseline scan exit = %d: %s", code, errOut)
+	}
+	scanData, err := os.ReadFile(filepath.Join(outDir, "scan.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result model.ScanResult
+	if err := json.Unmarshal(scanData, &result); err != nil {
+		t.Fatal(err)
+	}
+	if err := policy.SaveBaseline(baselinePath, result.Findings); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "rsa.go"), []byte(
+		"package main\n\nimport (\n\t\"crypto/rand\"\n\t\"crypto/rsa\"\n)\n\nfunc makeKey() {\n\t_, _ = rsa.GenerateKey(rand.Reader, 8192)\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, _ := capture(t, func() int {
+		return run([]string{"check", "--baseline", baselinePath, dir})
+	})
+	if code != 1 {
+		t.Fatalf("check after adding RSA-8192 exit = %d, want 1: %s", code, out)
+	}
+	if !strings.Contains(out, "RSA-8192") {
+		t.Fatalf("check output should name RSA-8192: %q", out)
+	}
+}
+
+// Judge M5 (end to end): in a git repo, a baseline tampered with in
+// the working tree (RSA added to the baseline itself) fails the gate
+// instead of whitelisting the new crypto. --baseline-ref reads the
+// committed baseline and also fails on the new RSA.
+func TestCheckTamperedBaselineFails(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	dir := seedRepo(t)
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	runGit("init", "-q")
+	outDir := filepath.Join(dir, "out")
+	baselinePath := filepath.Join(dir, "baseline.json")
+	if code, _, errOut := capture(t, func() int {
+		return run([]string{"scan", "--out", outDir, dir})
+	}); code != 0 {
+		t.Fatalf("baseline scan exit = %d: %s", code, errOut)
+	}
+	scanData, err := os.ReadFile(filepath.Join(outDir, "scan.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result model.ScanResult
+	if err := json.Unmarshal(scanData, &result); err != nil {
+		t.Fatal(err)
+	}
+	if err := policy.SaveBaseline(baselinePath, result.Findings); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "main.go", "baseline.json")
+	runGit("commit", "-q", "-m", "baseline")
+	// Add RSA and tamper the baseline to include it — the judge's
+	// bypass. The gate must fail on the uncommitted baseline change.
+	if err := os.WriteFile(filepath.Join(dir, "rsa.go"), []byte(
+		"package main\n\nimport (\n\t\"crypto/rand\"\n\t\"crypto/rsa\"\n)\n\nfunc makeKey() {\n\t_, _ = rsa.GenerateKey(rand.Reader, 2048)\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errOut := capture(t, func() int {
+		return run([]string{"scan", "--out", outDir, dir})
+	}); code != 0 {
+		t.Fatalf("second scan exit = %d: %s", code, errOut)
+	}
+	scanData, err = os.ReadFile(filepath.Join(outDir, "scan.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(scanData, &result); err != nil {
+		t.Fatal(err)
+	}
+	if err := policy.SaveBaseline(baselinePath, result.Findings); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errOut := capture(t, func() int {
+		return run([]string{"check", "--baseline", baselinePath, dir})
+	})
+	if code != 1 {
+		t.Fatalf("check with tampered baseline exit = %d, want 1: %s", code, errOut)
+	}
+	if !strings.Contains(errOut, "uncommitted changes") {
+		t.Fatalf("check error should name the uncommitted baseline change: %q", errOut)
+	}
+	// --baseline-ref reads the committed baseline: the RSA is new
+	// and denied, so check fails on the finding itself.
+	code, out, _ := capture(t, func() int {
+		return run([]string{"check", "--baseline", baselinePath, "--baseline-ref", "HEAD", dir})
+	})
+	if code != 1 {
+		t.Fatalf("check --baseline-ref HEAD exit = %d, want 1: %s", code, out)
+	}
+	if !strings.Contains(out, "RSA-2048") {
+		t.Fatalf("check --baseline-ref output should name RSA-2048: %q", out)
+	}
+	// And the explicit opt-in accepts the tampered baseline (loudly).
+	code, _, errOut = capture(t, func() int {
+		return run([]string{"check", "--baseline", baselinePath, "--allow-baseline-change", dir})
+	})
+	if code != 0 {
+		t.Fatalf("check --allow-baseline-change exit = %d, want 0 (tampered baseline accepted explicitly): %s", code, errOut)
+	}
+}
+
+// Judge M6 (end to end): a --registry file that marks RSA-2048
+// approved must not silently neuter the gate. Without the opt-in the
+// check fails; with --allow-status-override it passes and warns.
+func TestCheckRegistryDowngradeFails(t *testing.T) {
+	embedded, err := os.ReadFile("../../internal/registry/algorithms.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const rsaBlock = "  - id: RSA-2048\n    family: classical\n    assumption: factoring\n    standard: FIPS 186-5\n    status: quantum-vulnerable"
+	if strings.Count(string(embedded), rsaBlock) != 1 {
+		t.Fatal("RSA-2048 block not found exactly once in algorithms.yaml")
+	}
+	downgraded := strings.Replace(string(embedded), rsaBlock,
+		"  - id: RSA-2048\n    family: classical\n    assumption: factoring\n    standard: FIPS 186-5\n    status: approved", 1)
+	dir := seedRepo(t)
+	if err := os.WriteFile(filepath.Join(dir, "rsa.go"), []byte(
+		"package main\n\nimport (\n\t\"crypto/rand\"\n\t\"crypto/rsa\"\n)\n\nfunc makeKey() {\n\t_, _ = rsa.GenerateKey(rand.Reader, 2048)\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	regPath := filepath.Join(dir, "registry.yaml")
+	if err := os.WriteFile(regPath, []byte(downgraded), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	baselinePath := filepath.Join(dir, "baseline.json")
+	if err := policy.SaveBaseline(baselinePath, nil); err != nil {
+		t.Fatal(err)
+	}
+	code, out, _ := capture(t, func() int {
+		return run([]string{"check", "--baseline", baselinePath, "--registry", regPath, dir})
+	})
+	if code != 1 {
+		t.Fatalf("check with RSA-approved registry exit = %d, want 1: %s", code, out)
+	}
+	if !strings.Contains(out, "excused by registry status") {
+		t.Fatalf("check output should name the status override: %q", out)
+	}
+	code, out, _ = capture(t, func() int {
+		return run([]string{"check", "--baseline", baselinePath, "--registry", regPath, "--allow-status-override", dir})
+	})
+	if code != 0 {
+		t.Fatalf("check --allow-status-override exit = %d, want 0: %s", code, out)
+	}
+	if !strings.Contains(out, "WARNING") {
+		t.Fatalf("check --allow-status-override should warn: %q", out)
+	}
+}
+
+// Judge M9 (end to end): pqc report refuses a CycloneDX CBOM as its
+// input and never overwrites scan.json with empty findings.
+func TestReportRejectsCBOM(t *testing.T) {
+	dir := seedRepo(t)
+	outDir := filepath.Join(dir, "out")
+	if err := os.WriteFile(filepath.Join(dir, "rsa.go"), []byte(
+		"package main\n\nimport (\n\t\"crypto/rand\"\n\t\"crypto/rsa\"\n)\n\nfunc makeKey() {\n\t_, _ = rsa.GenerateKey(rand.Reader, 2048)\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errOut := capture(t, func() int {
+		return run([]string{"scan", "--out", outDir, dir})
+	}); code != 0 {
+		t.Fatalf("scan exit = %d: %s", code, errOut)
+	}
+	scanPath := filepath.Join(outDir, "scan.json")
+	before, err := os.ReadFile(scanPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result model.ScanResult
+	if err := json.Unmarshal(before, &result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Findings) == 0 {
+		t.Fatal("seed scan should have findings")
+	}
+	for _, flag := range []string{"--scan", "--cbom"} {
+		code, _, errOut := capture(t, func() int {
+			return run([]string{"report", flag, filepath.Join(outDir, "cbom.json"), "--out", outDir})
+		})
+		if code == 0 {
+			t.Fatalf("report %s cbom.json exit = 0, want non-zero", flag)
+		}
+		if !strings.Contains(errOut, "CycloneDX CBOM") {
+			t.Fatalf("report %s cbom.json error = %q, want it to name the CBOM", flag, errOut)
+		}
+	}
+	after, err := os.ReadFile(scanPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatal("report with a CBOM input overwrote scan.json")
+	}
+}
+
+// Judge m2: the FAILED message lists only denied findings, not
+// allowed additions.
+func TestCheckFailureListsOnlyDenied(t *testing.T) {
+	dir := seedRepo(t)
+	baselinePath := filepath.Join(dir, "baseline.json")
+	if err := policy.SaveBaseline(baselinePath, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "mix.go"), []byte(
+		"package main\n\nimport (\n\t\"crypto/rand\"\n\t\"crypto/rsa\"\n\t\"crypto/sha256\"\n)\n\nfunc f() {\n\t_, _ = rsa.GenerateKey(rand.Reader, 2048)\n\t_ = sha256.Sum256([]byte(\"x\"))\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, _ := capture(t, func() int {
+		return run([]string{"check", "--baseline", baselinePath, dir})
+	})
+	if code != 1 {
+		t.Fatalf("check exit = %d, want 1: %s", code, out)
+	}
+	lines := strings.Split(out, "\n")
+	violations := []string{}
+	for _, l := range lines {
+		if strings.HasPrefix(l, "  ") && strings.Contains(l, "(") {
+			violations = append(violations, l)
+		}
+	}
+	if len(violations) != 1 || !strings.Contains(violations[0], "RSA-2048") {
+		t.Fatalf("violations = %v, want exactly the RSA-2048 line", violations)
+	}
+	if !strings.Contains(out, "allowed (not denied)") {
+		t.Fatalf("check output should report the allowed SHA-256 addition separately: %q", out)
+	}
+}
+
+// Judge m5: scan's default --out is <root>/pqc-out, never the scanned
+// root (and never the caller's CWD when the root is elsewhere).
+func TestScanDefaultOutIsPqcOut(t *testing.T) {
+	dir := seedRepo(t)
+	if code, _, errOut := capture(t, func() int {
+		return run([]string{"scan", dir})
+	}); code != 0 {
+		t.Fatalf("scan exit = %d: %s", code, errOut)
+	}
+	for _, name := range []string{"scan.json", "cbom.json", "report.md", "report.html", "board.html"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+			t.Fatalf("scan wrote %s into the scanned repo root", name)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "pqc-out", name)); err != nil {
+			t.Fatalf("scan did not write %s into ./pqc-out: %v", name, err)
+		}
 	}
 }
