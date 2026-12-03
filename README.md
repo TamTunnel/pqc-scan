@@ -157,8 +157,14 @@ against the trusted key over the exact registry bytes (a recomputed
 hash in `feed-state.json` does not help — a stale `.sig` fails check
 1), the recorded key fingerprint and the recorded public key itself
 against the verifying key (a mismatch is a possible silent key swap:
-loud refusal), and the hash chain (skipped only when the installed
-feed's gap was explicitly accepted and recorded at install). A store
+loud refusal), and the hash chain (the check runs even for a gap
+store — the gap flag excuses only the relationship to the
+predecessor feed, never the state disagreeing with the signed
+bytes). `feed-state.json` itself is treated as untrusted input: its
+version, feed date, and previous hash must agree with the signed
+registry bytes, and any disagreement is a loud refusal — and the
+rollback checks compare the signed registry version, not the state's
+copy of it. A store
 whose files were edited, re-signed by another key, or rolled back
 after install is refused loudly, never silently used — and version
 monotonicity holds at load too: `watch` refuses a store older than

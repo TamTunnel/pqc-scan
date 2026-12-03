@@ -810,3 +810,73 @@ func TestRescoreStoreKeyFingerprint(t *testing.T) {
 		t.Errorf("RegistryVersion = %q, want 2.0.2 from the store registry", result.RegistryVersion)
 	}
 }
+
+func TestRescoreForgedStateVersionRefused(t *testing.T) {
+	// Judge r2 M1 via rescore: rescore the baseline scan under
+	// the downgraded 2.0.2 registry, then roll the store back to
+	// a legitimately-signed 2.0.1 store with the state version
+	// forged to the anchor ("2.0.2"). Rescore must refuse at
+	// load and write no outputs — the rollback check reads the
+	// signed registry version now, and LoadStore binds the state
+	// to it.
+	dir := t.TempDir()
+	scanPath, _ := writeBaselineScan(t, dir)
+	tmp := t.TempDir()
+	regPath := downgradedMLKEM768Registry(t, tmp)
+	outDir := filepath.Join(dir, "out-202")
+	code, _, errOut := capture(t, func() int {
+		return runRescore([]string{"--scan", scanPath, "--registry", regPath, "--out", outDir})
+	})
+	if code != 0 {
+		t.Fatalf("rescore under 2.0.2 exit = %d: %s", code, errOut)
+	}
+	rescoredPath := filepath.Join(outDir, "scan.json")
+	rescored := readScanResult(t, rescoredPath)
+	if rescored.RegistryVersion != "2.0.2" {
+		t.Fatalf("rescored RegistryVersion = %q, want 2.0.2", rescored.RegistryVersion)
+	}
+	// Roll back + forge the state version to the anchor.
+	storeDir, pub, _ := writeStore(t, loadEmbeddedYAML(t))
+	keyFile := writeKeyFile(t, pub)
+	rewriteStoreState(t, storeDir, func(fs *registry.FeedState) { fs.Version = "2.0.2" })
+	outDir2 := filepath.Join(dir, "out-forged")
+	code, _, errOut = capture(t, func() int {
+		return runRescore([]string{"--scan", rescoredPath, "--store", storeDir, "--verify-key", keyFile, "--out", outDir2})
+	})
+	if code != 1 {
+		t.Fatalf("forged-version rescore exit = %d, want 1 (refusal)", code)
+	}
+	mustContain(t, errOut, "records version", "forged-version stderr")
+	if _, err := os.Stat(filepath.Join(outDir2, "scan.json")); !os.IsNotExist(err) {
+		t.Errorf("rescore wrote outputs against a forged-version store")
+	}
+}
+
+func TestRescoreMissingScanRegistryVersionRefused(t *testing.T) {
+	// Judge r2 m2: a stored scan with no recorded registry version
+	// carries no rollback anchor, so a store registry must not be
+	// used against it — fail-closed, never silent acceptance.
+	dir := t.TempDir()
+	_, raw := loadBaselineScan(t)
+	noversion := strings.Replace(string(raw), `"registry_version": "2.0.1"`, `"registry_version": ""`, 1)
+	if noversion == string(raw) {
+		t.Fatal("baseline scan has no registry_version to blank")
+	}
+	noversionPath := filepath.Join(dir, "noversion.json")
+	if err := os.WriteFile(noversionPath, []byte(noversion), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	storeDir, pub, _ := writeStore(t, loadEmbeddedYAML(t))
+	keyFile := writeKeyFile(t, pub)
+	outDir := filepath.Join(dir, "out")
+	code, _, errOut := capture(t, func() int {
+		return runRescore([]string{"--scan", noversionPath, "--store", storeDir, "--verify-key", keyFile, "--out", outDir})
+	})
+	if code != 1 {
+		t.Fatalf("rescore with unversioned scan exit = %d, want 1 (refusal)", code)
+	}
+	mustContain(t, errOut, "no registry version", "unversioned-scan stderr")
+	if _, err := os.Stat(filepath.Join(outDir, "scan.json")); !os.IsNotExist(err) {
+		t.Errorf("rescore wrote outputs against an unversioned scan")
+	}
+}
