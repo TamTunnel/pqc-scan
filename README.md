@@ -4,6 +4,9 @@ A read-only scanner that answers one question about your code: **where
 is your cryptography still the old kind, and how fast could you change
 it if the replacement weakens?**
 
+Live demo (sample scan + walkthrough video):
+https://tamtunnel.github.io/pqc-scan/
+
 ## The problem, in plain language
 
 Almost everything that keeps secrets safe on the internet today — the
