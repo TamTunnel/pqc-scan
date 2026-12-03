@@ -16,8 +16,15 @@
 // chain, and the state bound to the signed bytes — against the
 // verifying key (--verify-key, else the embedded maintainer key),
 // before the registry is used for anything; else
-// the embedded registry. A store whose registry was tampered with
-// or rolled back is refused loudly, never silently used.
+// the embedded registry. A registry whose store was tampered with
+// or rolled back is refused loudly, never silently used — and the
+// rollback check applies to the resolved registry whatever its
+// source (store or embedded fallback): an emptied store must not
+// silently regress the anchor to the embedded registry (judge r3
+// M2). The recorded registry the diff is computed against
+// (last-registry.yaml) is bound to the feed hash recorded in
+// watch-state.json before it is trusted as the old side (judge
+// r3 M1).
 //
 // Exit codes: 1 when an alert was raised, 0 when checked and
 // nothing material moved, 1 on error, 2 on bad flags. The "no
@@ -189,23 +196,33 @@ func runWatch(args []string) int {
 	state, stateStatus, err := watch.LoadState(stateDir)
 	stateDamaged := stateStatus != watch.StateOK
 
-	// Load-time rollback protection (M2): a store older than the
-	// version watch last applied is refused, loudly — a whole-store
-	// restore must not silently undo an alerted registry. The
-	// anchor is watch-state.json, which survives a store restore.
-	// The version compared is the SIGNED registry version
+	// Load-time rollback protection (M2, judge r3): the RESOLVED
+	// registry — store or embedded fallback — older than the
+	// version watch last applied is refused, loudly. The check
+	// used to be gated on a store being present (feedState !=
+	// nil), so an emptied store silently fell back to the embedded
+	// registry and regressed the anchor 2.0.2 -> 2.0.1 with exit 0.
+	// The anchor is watch-state.json, which survives a store
+	// deletion — and the fallback path must be checked against it
+	// exactly like the store path, because the guarantee is about
+	// the version, not about where the registry came from. The
+	// version compared is the SIGNED registry version
 	// (activeReg.Version) — never the state's copy of it: LoadStore
 	// binds the state to the signed bytes, but the decision itself
-	// must read the authority, not the cache (judge r2 M1).
-	// No usable state means no anchor: the run re-checks from the
+	// must read the authority, not the cache (judge r2 M1). No
+	// usable state means no anchor: the run re-checks from the
 	// stored scan's registry version instead (and may re-alert).
 	// The explicit --registry path has no store and no anchor, so
 	// it is not refused — but it cannot clear alerts either (M4:
 	// WriteAlerts never empties a non-empty alert set except on a
 	// strict version advance).
-	if state != nil && state.RegistryVersion != "" && feedState != nil &&
+	if state != nil && state.RegistryVersion != "" && *registryFile == "" &&
 		registry.CompareVersions(activeReg.Version, state.RegistryVersion) < 0 {
-		fmt.Fprintf(stderr, "pqc watch: refusing to use feed store registry %s: it is older than the registry version watch last applied (%s) — a rolled-back store; re-run `pqc registry update`, or delete the state directory %s to re-establish a baseline\n", activeReg.Version, state.RegistryVersion, stateDir)
+		source := "feed store registry"
+		if feedState == nil {
+			source = "embedded registry (the feed store is empty or missing)"
+		}
+		fmt.Fprintf(stderr, "pqc watch: refusing to use %s %s: it is older than the registry version watch last applied (%s) — a rolled-back registry; re-run `pqc registry update`, or delete the state directory %s to re-establish a baseline\n", source, activeReg.Version, state.RegistryVersion, stateDir)
 		return 1
 	}
 
@@ -466,7 +483,13 @@ func storeHasFiles(storeDir string) bool {
 // resolveWatchOldRegistry establishes the registry the stored scan
 // was last checked against, for the semantic diff. With usable state,
 // last-registry.yaml in the state directory wins (the copy the last
-// watch run used). With missing or corrupt state (state == nil),
+// watch run used) — but only when it is bound to the recorded
+// hash: the file must hash (semantically) to state.FeedHash, the
+// hash of the registry the state was recorded against. A forged
+// copy — the new registry's bytes in place of the old — makes the
+// diff empty and silences the alert (judge r3 M1), so any
+// disagreement is a loud refusal, never a silent empty diff.
+// With missing or corrupt state (state == nil),
 // last-registry.yaml is UNTRUSTED and is not consulted at all: it
 // may be the surviving half of a damaged state pair, and trusting
 // it as the old side makes the diff empty and silences a prior
@@ -494,6 +517,16 @@ func resolveWatchOldRegistry(stateDir string, state *watch.WatchState, stored mo
 			return nil, false, fmt.Errorf("%v — delete the state directory %s to re-establish a baseline", err, stateDir)
 		}
 		if ok {
+			// M1 (judge r3): the recorded registry is a diff
+			// input, and the state records the semantic hash it
+			// was written against (FeedHash). Verify the file
+			// against that hash before diffing against it — a
+			// forged copy makes the diff empty and silences the
+			// alert the watch exists to raise. An empty FeedHash
+			// cannot be verified, so it refuses too (fail-closed).
+			if state.FeedHash == "" || watch.SemanticHash(lastReg.Model()) != state.FeedHash {
+				return nil, false, fmt.Errorf("last-registry.yaml in %s does not match the feed hash recorded in watch-state.json (recorded hash %q) — the recorded registry was edited or replaced; delete the state directory %s to re-establish a baseline", stateDir, state.FeedHash, stateDir)
+			}
 			return lastReg, false, nil
 		}
 	}

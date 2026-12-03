@@ -164,13 +164,19 @@ bytes). `feed-state.json` itself is treated as untrusted input: its
 version, feed date, and previous hash must agree with the signed
 registry bytes, and any disagreement is a loud refusal — and the
 rollback checks compare the signed registry version, not the state's
-copy of it. A store
+copy of it. The watch state's recorded registry is bound the same
+way: `last-registry.yaml` must hash (semantically) to the `feed_hash`
+recorded in `watch-state.json`, or the run refuses loudly — a forged
+recorded registry cannot manufacture an empty diff and silence an
+alert. A store
 whose files were edited, re-signed by another key, or rolled back
 after install is refused loudly, never silently used — and version
-monotonicity holds at load too: `watch` refuses a store older than
-the version it last applied (anchored in `watch-state.json`), and
-`rescore` refuses a store older than the registry version the stored
-scan was scored under. `--verify-key <file>` verifies against an
+monotonicity holds at load too: `watch` refuses a registry (store
+or embedded fallback — an emptied store falls back to the embedded
+registry, which is refused when it is older than the anchor)
+older than the version it last applied (anchored in
+`watch-state.json`), and `rescore` refuses a registry older than
+the registry version the stored scan was scored under. `--verify-key <file>` verifies against an
 organisation's own key instead of the embedded maintainer key, in
 all three commands; the key fingerprint used is recorded in the state
 file. A run that fails verification, or that checks an older registry
@@ -194,9 +200,10 @@ must upgrade the binary to get the new key, and a feed signed with
 the compromised key before the rotation lands is indistinguishable
 from a legitimate one — which is why the feed's date and version
 monotonicity matter, and why monotonicity is enforced at load as well
-as at install: neither `rescore` nor `watch` will use a store older
-than the version it last saw, so a compromised-key feed cannot be
-smuggled in by rolling the store back after the rotation lands. The private key lives outside the repo
+as at install: neither `rescore` nor `watch` will use a registry
+older than the version it last saw — store or embedded fallback —
+so a compromised-key feed cannot be smuggled in by rolling the store
+back after the rotation lands. The private key lives outside the repo
 and outside CI; signing is a manual maintainer step
 (`go run scripts/sign-feed.go --key <privkey-file> --in registry.yaml
 --out registry.yaml.sig`).

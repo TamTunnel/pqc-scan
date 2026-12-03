@@ -14,7 +14,7 @@ import (
 
 // --- fixtures ---
 
-// loadBaselineScan reads the committed baseline.json (23 findings,
+// loadBaselineScan reads the committed baseline.json (38 findings,
 // registry 2.0.1, agility 40) into a ScanResult plus its raw bytes.
 func loadBaselineScan(t *testing.T) (model.ScanResult, []byte) {
 	t.Helper()
@@ -196,8 +196,8 @@ func TestRescoreDowngradeFlipsSignatures(t *testing.T) {
 	if result.RegistryVersion != "2.0.2" {
 		t.Errorf("RegistryVersion = %q, want 2.0.2", result.RegistryVersion)
 	}
-	if len(result.Findings) != 23 {
-		t.Errorf("findings = %d, want 23 (rescore re-scores, it does not re-scan)", len(result.Findings))
+	if len(result.Findings) != 38 {
+		t.Errorf("findings = %d, want 38 (rescore re-scores, it does not re-scan)", len(result.Findings))
 	}
 	// Signature wave: pure ML-DSA-65/87 actions flip to composite/dual.
 	sig := waveByNumber(t, result, 2)
@@ -235,7 +235,7 @@ func TestRescoreDowngradeFlipsSignatures(t *testing.T) {
 	}
 	// V-1: no finding's Mosca risk moved on this inventory.
 	if len(diff.MoscaChanges) != 0 {
-		t.Errorf("mosca changes = %+v, want none (V-1: 0/23 moved)", diff.MoscaChanges)
+		t.Errorf("mosca changes = %+v, want none (V-1: 0/38 moved)", diff.MoscaChanges)
 	}
 	// The diff names ML-KEM-768 with both field moves, and annotates
 	// the signature findings/waves it moved.
@@ -878,5 +878,67 @@ func TestRescoreMissingScanRegistryVersionRefused(t *testing.T) {
 	mustContain(t, errOut, "no registry version", "unversioned-scan stderr")
 	if _, err := os.Stat(filepath.Join(outDir, "scan.json")); !os.IsNotExist(err) {
 		t.Errorf("rescore wrote outputs against an unversioned scan")
+	}
+}
+
+func TestRescoreEmptiedStoreFallbackRefused(t *testing.T) {
+	// Judge r3 M2 via rescore: rescore the baseline scan under
+	// the downgraded 2.0.2 registry (via --registry), then empty
+	// the store — delete registry.yaml + feed-state.json, or the
+	// whole store directory. The next rescore must refuse loudly
+	// (the embedded registry 2.0.1 is older than the 2.0.2 the
+	// stored scan was scored under) and write no outputs. The
+	// legitimate embedded path is unaffected: re-scoring the
+	// baseline scan (2.0.1) with an empty store exits 0 — anchor
+	// equals resolved version, so no regression.
+	for _, variant := range []string{"files", "dir"} {
+		dir := t.TempDir()
+		scanPath, _ := writeBaselineScan(t, dir)
+		tmp := t.TempDir()
+		regPath := downgradedMLKEM768Registry(t, tmp)
+		outDir := filepath.Join(dir, "out-202")
+		code, _, errOut := capture(t, func() int {
+			return runRescore([]string{"--scan", scanPath, "--registry", regPath, "--out", outDir})
+		})
+		if code != 0 {
+			t.Fatalf("[%s] rescore under 2.0.2 exit = %d: %s", variant, code, errOut)
+		}
+		rescoredPath := filepath.Join(outDir, "scan.json")
+		// Empty the store (a 2.0.1 store, emptied — its contents
+		// no longer matter, only its absence does).
+		storeDir, pub, _ := writeStore(t, loadEmbeddedYAML(t))
+		keyFile := writeKeyFile(t, pub)
+		if variant == "files" {
+			if err := os.Remove(filepath.Join(storeDir, "registry.yaml")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(filepath.Join(storeDir, "feed-state.json")); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			if err := os.RemoveAll(storeDir); err != nil {
+				t.Fatal(err)
+			}
+		}
+		outDir2 := filepath.Join(dir, "out-emptied")
+		code, _, errOut = capture(t, func() int {
+			return runRescore([]string{"--scan", rescoredPath, "--store", storeDir, "--verify-key", keyFile, "--out", outDir2})
+		})
+		if code != 1 {
+			t.Fatalf("[%s] emptied-store rescore exit = %d, want 1 (refusal)", variant, code)
+		}
+		mustContain(t, errOut, "older than the registry version the stored scan was scored under", "emptied-store stderr")
+		if _, err := os.Stat(filepath.Join(outDir2, "scan.json")); !os.IsNotExist(err) {
+			t.Errorf("[%s] rescore wrote outputs against an emptied store", variant)
+		}
+		// Legitimate embedded path: the baseline scan (2.0.1)
+		// against the empty store exits 0.
+		outDir3 := filepath.Join(dir, "out-baseline")
+		code, _, errOut = capture(t, func() int {
+			return runRescore([]string{"--scan", scanPath, "--store", storeDir, "--verify-key", keyFile, "--out", outDir3})
+		})
+		if code != 0 {
+			t.Fatalf("[%s] baseline rescore with empty store exit = %d, want 0: %s", variant, code, errOut)
+		}
 	}
 }

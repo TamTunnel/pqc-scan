@@ -119,7 +119,7 @@ func writeFile(t *testing.T, path, content string) {
 	}
 }
 
-// seedWatchScan copies the committed baseline.json (23 findings,
+// seedWatchScan copies the committed baseline.json (38 findings,
 // registry 2.0.1, agility 40) into a temp dir as scan.json and
 // returns the scan path and dir.
 func seedWatchScan(t *testing.T) (scanPath, dir string) {
@@ -1183,4 +1183,114 @@ func TestWatchNoAlertPrintsAgility(t *testing.T) {
 		t.Fatalf("sub-threshold run exit = %d, want 0 (no alert)", code)
 	}
 	mustContain(t, out, "agility 30 -> 28", "sub-threshold stdout")
+}
+
+func TestWatchForgedLastRegistryRefused(t *testing.T) {
+	// Judge r3 M1 end to end: establish a baseline under the
+	// 2.0.1 store, install the downgraded 2.0.2 feed, then
+	// overwrite last-registry.yaml with the NEW (2.0.2) registry
+	// bytes before the watch run. The diff against the forged
+	// copy is empty, so without the binding the ML-KEM-768
+	// downgrade never alerts. Watch must refuse loudly — the
+	// recorded registry does not match the feed hash recorded in
+	// watch-state.json — never exit 0 with "no alerts", and the
+	// state must not advance. Restoring the true 2.0.1 copy
+	// recovers the run: the alert is then raised, proving the
+	// refusal does not brick the state.
+	isolateHome(t)
+	scan, dir := seedWatchScan(t)
+	// Baseline under the 2.0.1 store.
+	yaml1 := loadEmbeddedYAML(t)
+	store1, pub1, _ := writeStore(t, yaml1)
+	key1 := writeKeyFile(t, pub1)
+	code, _, errOut := capture(t, func() int { return runWatch([]string{"--scan", scan, "--store", store1, "--verify-key", key1}) })
+	if code != 0 {
+		t.Fatalf("baseline run exit = %d, want 0: %s", code, errOut)
+	}
+	st := readWatchState(t, dir)
+	if st.RegistryVersion != "2.0.1" {
+		t.Fatalf("baseline state version = %q, want 2.0.1", st.RegistryVersion)
+	}
+	// Install the downgraded 2.0.2 feed, then forge the recorded
+	// registry: overwrite last-registry.yaml with the 2.0.2 bytes.
+	yaml2 := bumpVersion(loadEmbeddedYAML(t), "2.0.2")
+	yaml2 = downgradeEntry(t, yaml2, "ML-KEM-768", "watch", "medium")
+	store2, pub2, _ := writeStore(t, yaml2)
+	key2 := writeKeyFile(t, pub2)
+	forged, err := os.ReadFile(filepath.Join(store2, "registry.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "last-registry.yaml"), string(forged))
+	code, _, errOut = capture(t, func() int { return runWatch([]string{"--scan", scan, "--store", store2, "--verify-key", key2}) })
+	if code != 1 {
+		t.Fatalf("forged last-registry run exit = %d, want 1 (refusal)", code)
+	}
+	mustContain(t, errOut, "does not match the feed hash", "forged last-registry stderr")
+	st = readWatchState(t, dir)
+	if st.RegistryVersion != "2.0.1" {
+		t.Errorf("state advanced across the refused run: %q, want 2.0.1", st.RegistryVersion)
+	}
+	// Recovery: restore the true 2.0.1 copy; the run alerts.
+	writeFile(t, filepath.Join(dir, "last-registry.yaml"), yaml1)
+	code, _, errOut = capture(t, func() int { return runWatch([]string{"--scan", scan, "--store", store2, "--verify-key", key2}) })
+	if code != 1 {
+		t.Fatalf("recovery run exit = %d, want 1 (alert): %s", code, errOut)
+	}
+	af := readAlerts(t, dir)
+	if len(af.Alerts) == 0 {
+		t.Error("recovery run raised no alert")
+	}
+}
+
+func TestWatchEmptiedStoreFallbackRefused(t *testing.T) {
+	// Judge r3 M2 end to end: alert on 2.0.2, then empty the
+	// store — delete registry.yaml + feed-state.json, leaving
+	// only the .sig — or delete the whole store directory. The
+	// next run must refuse loudly (the embedded registry 2.0.1
+	// is older than the version watch last applied), never exit 0
+	// with "no alerts" under the rolled-back registry, and the
+	// alert record and the state anchor must survive.
+	for _, variant := range []string{"files", "dir"} {
+		isolateHome(t)
+		scan, dir := seedWatchScan(t)
+		yaml2 := bumpVersion(loadEmbeddedYAML(t), "2.0.2")
+		yaml2 = downgradeEntry(t, yaml2, "ML-KEM-768", "watch", "medium")
+		store, pub, _ := writeStore(t, yaml2)
+		keyFile := writeKeyFile(t, pub)
+		code, _, errOut := capture(t, func() int { return runWatch([]string{"--scan", scan, "--store", store, "--verify-key", keyFile}) })
+		if code != 1 {
+			t.Fatalf("[%s] 2.0.2 run exit = %d, want 1 (alert): %s", variant, code, errOut)
+		}
+		before := readAlerts(t, dir)
+		if len(before.Alerts) == 0 {
+			t.Fatalf("[%s] no alerts recorded for 2.0.2", variant)
+		}
+		// Empty the store.
+		if variant == "files" {
+			if err := os.Remove(filepath.Join(store, "registry.yaml")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(filepath.Join(store, "feed-state.json")); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			if err := os.RemoveAll(store); err != nil {
+				t.Fatal(err)
+			}
+		}
+		code, _, errOut = capture(t, func() int { return runWatch([]string{"--scan", scan, "--store", store, "--verify-key", keyFile}) })
+		if code != 1 {
+			t.Fatalf("[%s] emptied-store run exit = %d, want 1 (refusal)", variant, code)
+		}
+		mustContain(t, errOut, "older than the registry version watch last applied", "emptied-store stderr")
+		after := readAlerts(t, dir)
+		if len(after.Alerts) != len(before.Alerts) {
+			t.Errorf("[%s] alerts.json changed across the refused run: %d -> %d", variant, len(before.Alerts), len(after.Alerts))
+		}
+		st := readWatchState(t, dir)
+		if st.RegistryVersion != "2.0.2" {
+			t.Errorf("[%s] state regressed across the refused run: %q, want 2.0.2", variant, st.RegistryVersion)
+		}
+	}
 }
