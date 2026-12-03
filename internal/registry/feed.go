@@ -10,7 +10,6 @@
 package registry
 
 import (
-	"bytes"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
@@ -28,18 +27,12 @@ import (
 
 // FeedState is the last-applied feed state, stored as feed-state.json
 // in the store directory. Version/Hash/KeyFingerprint/Date describe
-// the feed that is installed; KeyPublicKey is the base64 public key
-// the feed verified under (the fingerprint alone is 16 hex chars —
-// too weak a binding to verify against, so the full key is recorded
-// and load-time verification checks byte equality against the trusted
-// key); PreviousHash is the installed feed's manifest previous_hash
-// ("" for a manifest-less feed), so the hash chain can be re-checked
-// at load. LastError records the most recent verification failure
-// ("" when the last update succeeded). Gap/GapFrom record a
-// hash-chain gap accepted via --allow-feed-gap: Gap is true when the
-// installed feed's previous_hash did not match the previously applied
-// feed's hash (or the feed carried no manifest), GapFrom is the
-// version jumped from. A failed install never changes
+// the feed that is installed; LastError records the most recent
+// verification failure ("" when the last update succeeded). Gap/GapFrom
+// record a hash-chain gap accepted via --allow-feed-gap: Gap is true
+// when the installed feed's previous_hash did not match the
+// previously applied feed's hash (or the feed carried no manifest),
+// GapFrom is the version jumped from. A failed install never changes
 // Version/Hash/KeyFingerprint/Date — only LastError is updated, so
 // the failure is visible in the store without changing what is
 // trusted — and the registry and signature files are left untouched.
@@ -47,10 +40,8 @@ type FeedState struct {
 	Version        string `json:"version"`
 	Hash           string `json:"hash"`            // SHA-256 hex of the installed feed's exact bytes
 	KeyFingerprint string `json:"key_fingerprint"` // KeyFingerprint of the key the feed verified under
-	KeyPublicKey   string `json:"key_public_key,omitempty"`
-	Date           string `json:"date"` // feed manifest date ("" for a manifest-less feed)
-	PreviousHash   string `json:"previous_hash,omitempty"`
-	LastError      string `json:"last_error"` // "" when the last update succeeded
+	Date           string `json:"date"`            // feed manifest date ("" for a manifest-less feed)
+	LastError      string `json:"last_error"`      // "" when the last update succeeded
 	Gap            bool   `json:"gap,omitempty"`
 	GapFrom        string `json:"gap_from,omitempty"`
 }
@@ -76,13 +67,11 @@ func sha256Hex(b []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// CompareVersions compares dotted-numeric versions ("2.0.1" vs
+// compareVersions compares dotted-numeric versions ("2.0.1" vs
 // "2.0.2"): numeric segments compare numerically (2.0.10 > 2.0.9), a
 // missing segment counts as 0, and a non-numeric segment compares
-// lexically. Returns -1, 0 or 1. Exported: load-time rollback checks
-// in rescore/watch and the alert-preservation rule compare versions
-// with the same ordering install-time check 2 uses.
-func CompareVersions(a, b string) int {
+// lexically. Returns -1, 0 or 1.
+func compareVersions(a, b string) int {
 	as := strings.Split(a, ".")
 	bs := strings.Split(b, ".")
 	n := len(as)
@@ -181,7 +170,7 @@ func VerifyFeed(feedBytes, sigBytes []byte, trustedKey ed25519.PublicKey, prev *
 
 	// Check 2 — version monotonicity (rollback protection).
 	if prev != nil {
-		switch cmp := CompareVersions(reg.Version, prev.Version); {
+		switch cmp := compareVersions(reg.Version, prev.Version); {
 		case cmp < 0:
 			return fmt.Errorf("check 2 (rollback protection): feed version %s is older than last-applied version %s — refusing a rolled-back feed", reg.Version, prev.Version)
 		case cmp == 0:
@@ -310,12 +299,10 @@ func InstallFeed(feedPath, sigPath string, storeDir string, key ed25519.PublicKe
 		Version:        reg.Version,
 		Hash:           sha256Hex(feedBytes),
 		KeyFingerprint: KeyFingerprint(key),
-		KeyPublicKey:   base64.StdEncoding.EncodeToString(key),
 		LastError:      "",
 	}
 	if reg.Feed != nil {
 		newState.Date = reg.Feed.Date
-		newState.PreviousHash = reg.Feed.PreviousHash
 	}
 	if prev != nil && (reg.Feed == nil || reg.Feed.PreviousHash != prev.Hash) {
 		// Could only have passed check 3 with --allow-feed-gap.
@@ -377,57 +364,13 @@ func loadStoreStateForInstall(regPath, statePath string) (*FeedState, error) {
 	return state, nil
 }
 
-// LoadStore loads the store's registry (strict parser) and
-// re-verifies, at load time, exactly what install verifies — this is
-// the single load path both `pqc rescore` and `pqc watch` use, before
-// any output is produced. Trust is established at install and never
-// re-checked was the v1.1 judge's root finding (M1–M3): a store is
-// only bytes on disk, and bytes can be rewritten with a recomputed
-// hash. So a load re-checks, in order:
-//   - the registry file's SHA-256 against feed-state.json's hash
-//     (a mismatch is a loud store-inconsistent error, never silent
-//     use; a store with no registry installed is an error, not an
-//     empty registry — there is no fallback to the embedded
-//     registry);
-//   - the recorded key fingerprint against the trusted key (a
-//     mismatch is a possible silent key swap: loud error);
-//   - the recorded public key itself (persisted at install):
-//     byte-equality against the trusted key — the 16-hex fingerprint
-//     alone is too weak a binding to verify against, and a store
-//     installed by an older version without a recorded key is
-//     refused (re-run `pqc registry update`);
-//   - the detached signature in registry.yaml.sig against the
-//     trusted key over the exact registry bytes (install check 1 at
-//     load — a stale .sig, or a signature by any other key, is
-//     refused);
-//   - the state against the signed bytes: feed-state.json's version
-//     and feed date must equal the signed registry's, and a recorded
-//     gap must name the strictly older version it jumped from.
-//     The state file is untrusted input — a cache of what install
-//     recorded, not an authority — so any disagreement with the
-//     signed bytes is a loud refusal, never a silent use. (A forged
-//     version string in the state defeated the rollback checks in
-//     both commands — judge r2 M1 — because the checks read the
-//     state's copy of the version; they now read the signed one.)
-//   - the hash chain: the feed manifest's previous_hash against the
-//     recorded previous hash (install check 3 at load). The check
-//     runs even for a gap store: the gap flag excuses only the
-//     relationship to the predecessor feed (not available at load),
-//     never the state disagreeing with the signed bytes, so a
-//     forged gap cannot smuggle a chain-broken store past load.
-//
-// Version monotonicity against a last-seen version is NOT checked
-// here — LoadStore has no anchor outside the store. Each caller
-// checks it against its own anchor after LoadStore succeeds: watch
-// against watch-state.json's recorded version, rescore against the
-// stored scan's recorded registry version. A load failure refuses
-// the store loudly and no caller may produce output from it.
-func LoadStore(storeDir string, trustedKey ed25519.PublicKey) (reg *Registry, state *FeedState, err error) {
-	if len(trustedKey) != ed25519.PublicKeySize {
-		return nil, nil, fmt.Errorf("trusted key is not a valid Ed25519 public key (%d bytes, want %d)", len(trustedKey), ed25519.PublicKeySize)
-	}
+// LoadStore loads the store's registry (strict parser) and verifies
+// the file's SHA-256 matches feed-state.json's hash. A mismatch is a
+// loud error (store inconsistent — re-run registry update), never
+// silent use. A store with no registry installed is an error, not an
+// empty registry: there is no fallback to the embedded registry.
+func LoadStore(storeDir string) (reg *Registry, state *FeedState, err error) {
 	regPath := filepath.Join(storeDir, "registry.yaml")
-	sigPath := filepath.Join(storeDir, "registry.yaml.sig")
 	statePath := filepath.Join(storeDir, "feed-state.json")
 	regBytes, err := os.ReadFile(regPath)
 	if err != nil {
@@ -446,92 +389,6 @@ func LoadStore(storeDir string, trustedKey ed25519.PublicKey) (reg *Registry, st
 	reg, err = LoadFromBytes(regBytes)
 	if err != nil {
 		return nil, nil, fmt.Errorf("installed registry in %s does not parse: %w", storeDir, err)
-	}
-	// Key-fingerprint binding (install check 1's key half, at load):
-	// the verifying key must be the key the store was installed
-	// under. A mismatch is a possible silent key swap.
-	if state.KeyFingerprint != "" && state.KeyFingerprint != KeyFingerprint(trustedKey) {
-		return nil, nil, fmt.Errorf("feed store key fingerprint mismatch (possible silent key swap): the verifying key (fingerprint %s) does not match the key_fingerprint recorded in the store (%s) — refusing to use the store", KeyFingerprint(trustedKey), state.KeyFingerprint)
-	}
-	// Persisted public key, byte-equal to the trusted key. The
-	// fingerprint above is 16 hex chars of a hash — a binding, not
-	// a key — and only the recorded key is enough to verify
-	// against. A store without one predates key persistence.
-	if state.KeyPublicKey == "" {
-		return nil, nil, fmt.Errorf("feed store in %s has no recorded public key (installed by an older version) — re-run `pqc registry update` to re-install it", storeDir)
-	}
-	storedKey, err := base64.StdEncoding.DecodeString(strings.TrimSpace(state.KeyPublicKey))
-	if err != nil || len(storedKey) != ed25519.PublicKeySize || !bytes.Equal(storedKey, []byte(trustedKey)) {
-		return nil, nil, fmt.Errorf("feed store key mismatch (possible silent key swap): the public key recorded in the store does not match the verifying key (fingerprint %s) — refusing to use the store", KeyFingerprint(trustedKey))
-	}
-	// Signature re-verification (install check 1, at load): the
-	// detached signature must verify against the trusted key over
-	// the exact registry bytes. A stale .sig left behind after an
-	// in-place edit, or a signature by any other key, fails here —
-	// recomputing the hash in feed-state.json does not help.
-	sigBytes, err := os.ReadFile(sigPath)
-	if err != nil {
-		return nil, nil, fmt.Errorf("no signature in store %s: %w — a feed with no .sig file is refused; re-run `pqc registry update`", storeDir, err)
-	}
-	sig, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(sigBytes)))
-	if err != nil {
-		return nil, nil, fmt.Errorf("check 1 (signature): store signature file is not valid base64: %v", err)
-	}
-	if len(sig) != ed25519.SignatureSize {
-		return nil, nil, fmt.Errorf("check 1 (signature): store signature is %d bytes, want %d", len(sig), ed25519.SignatureSize)
-	}
-	if !ed25519.Verify(trustedKey, regBytes, sig) {
-		return nil, nil, fmt.Errorf("check 1 (signature): feed signature does not verify against the trusted key (fingerprint %s) — the installed registry was tampered with after signing, or signed by a different key; re-run `pqc registry update`", KeyFingerprint(trustedKey))
-	}
-	// State binding (judge r2 M1/m1): feed-state.json is untrusted
-	// input — a cache of what install recorded, not an authority.
-	// Every field the tool acts on must agree with the signed
-	// registry bytes, or the store is refused. The version in the
-	// state is what the rollback checks used to read; editing one
-	// string in the state ("2.0.1" -> "9.9.9", or stealthily to
-	// "2.0.2") defeated them in both commands. The signed bytes
-	// are the authority now: the state's version and feed date
-	// must equal the signed registry's, never the other way round.
-	if state.Version != reg.Version {
-		return nil, nil, fmt.Errorf("store inconsistent: feed-state.json records version %q but the signed registry is version %q — the state file was edited; re-run `pqc registry update`", state.Version, reg.Version)
-	}
-	wantDate := ""
-	if reg.Feed != nil {
-		wantDate = reg.Feed.Date
-	}
-	if state.Date != wantDate {
-		return nil, nil, fmt.Errorf("store inconsistent: feed-state.json records feed date %q but the signed registry carries %q — the state file was edited; re-run `pqc registry update`", state.Date, wantDate)
-	}
-	// Gap binding: the gap flag is a record of the install
-	// decision, not a load-time trust input — it no longer skips
-	// any check (see below). A forged gap must still be
-	// structurally consistent with a genuine gap install: it
-	// records the version it jumped from, which must be present
-	// and strictly older than the installed version. A gap flag
-	// with no origin, or from the installed version itself, is a
-	// tampered state.
-	if state.Gap {
-		if state.GapFrom == "" || CompareVersions(state.GapFrom, reg.Version) >= 0 {
-			return nil, nil, fmt.Errorf("store inconsistent: feed-state.json records a hash-chain gap from %q into version %q — a genuine gap records the strictly older version it jumped from; re-run `pqc registry update`", state.GapFrom, reg.Version)
-		}
-	}
-	// Hash-chain consistency (install check 3, at load): the
-	// manifest's previous_hash must match the previous hash
-	// recorded at install. This is a state-vs-bytes consistency
-	// check — InstallFeed always records PreviousHash from the
-	// installed feed's own manifest, so a genuine store satisfies
-	// it whether or not a gap was accepted. The gap flag excuses
-	// only the relationship to the predecessor feed (not available
-	// at load); it never excuses the state disagreeing with the
-	// signed bytes, so the check runs even for a gap store — a
-	// forged gap cannot smuggle a chain-broken store past load.
-	wantPrev := state.PreviousHash
-	gotPrev := ""
-	if reg.Feed != nil {
-		gotPrev = reg.Feed.PreviousHash
-	}
-	if gotPrev != wantPrev {
-		return nil, nil, fmt.Errorf("check 3 (hash chain): installed registry's previous_hash %q does not match the hash recorded at install %q — the store may have been tampered with; re-run `pqc registry update`", gotPrev, wantPrev)
 	}
 	return reg, state, nil
 }

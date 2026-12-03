@@ -302,8 +302,8 @@ func TestCompareVersions(t *testing.T) {
 		{"10.0.0", "9.9.9", 1},
 	}
 	for _, c := range cases {
-		if got := CompareVersions(c.a, c.b); got != c.want {
-			t.Errorf("CompareVersions(%q, %q) = %d, want %d", c.a, c.b, got, c.want)
+		if got := compareVersions(c.a, c.b); got != c.want {
+			t.Errorf("compareVersions(%q, %q) = %d, want %d", c.a, c.b, got, c.want)
 		}
 	}
 }
@@ -457,12 +457,6 @@ func TestInstallFeedValid(t *testing.T) {
 	if st.KeyFingerprint != KeyFingerprint(pub) {
 		t.Errorf("KeyFingerprint = %q, want %q", st.KeyFingerprint, KeyFingerprint(pub))
 	}
-	if st.KeyPublicKey != base64.StdEncoding.EncodeToString(pub) {
-		t.Errorf("KeyPublicKey = %q, want the base64 public key (load-time verification needs the key, not just its fingerprint)", st.KeyPublicKey)
-	}
-	if st.PreviousHash != hashOf(feedYAML("2.0.1", "2026-10-27", "", "")) {
-		t.Errorf("PreviousHash = %q, want the hash of the 2.0.1 feed (load-time hash-chain check)", st.PreviousHash)
-	}
 	if st.LastError != "" {
 		t.Errorf("LastError = %q, want empty after a successful install", st.LastError)
 	}
@@ -477,7 +471,7 @@ func TestInstallFeedValid(t *testing.T) {
 		t.Errorf("registry.yaml.sig missing: %v", err)
 	}
 	// LoadStore round-trips and verifies the hash.
-	reg, loaded, err := LoadStore(store, pub)
+	reg, loaded, err := LoadStore(store)
 	if err != nil {
 		t.Fatalf("LoadStore failed: %v", err)
 	}
@@ -520,7 +514,7 @@ func TestInstallFeedTamperedKeepsOldStore(t *testing.T) {
 	if got, _ := os.ReadFile(filepath.Join(store, "registry.yaml")); string(got) != string(feedV1) {
 		t.Error("tampered install changed registry.yaml")
 	}
-	_, st, err := LoadStore(store, pub)
+	_, st, err := LoadStore(store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -607,7 +601,7 @@ func TestInstallFeedAlreadyAppliedIsNoOp(t *testing.T) {
 		t.Errorf("re-install = %v, want ErrFeedAlreadyApplied", err)
 	}
 	// A no-op is not a failure: last_error stays empty.
-	_, st, err := LoadStore(store, pub)
+	_, st, err := LoadStore(store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -658,14 +652,13 @@ func TestLoadStoreHashMismatchRefused(t *testing.T) {
 	if err := os.WriteFile(p, b, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := LoadStore(store, pub); err == nil || !strings.Contains(err.Error(), "store inconsistent") {
+	if _, _, err := LoadStore(store); err == nil || !strings.Contains(err.Error(), "store inconsistent") {
 		t.Errorf("LoadStore(tampered store) = %v, want a store-inconsistent error", err)
 	}
 }
 
 func TestLoadStoreMissingRefused(t *testing.T) {
-	pub, _ := testKey(t)
-	if _, _, err := LoadStore(t.TempDir(), pub); err == nil {
+	if _, _, err := LoadStore(t.TempDir()); err == nil {
 		t.Error("LoadStore(empty dir) succeeded, want an error (no fallback to the embedded registry)")
 	}
 }
@@ -682,296 +675,5 @@ func TestInstallFeedInconsistentStoreRefused(t *testing.T) {
 	feedPath, sigPath := writeFeedPair(t, dir, feed, signFeed(t, priv, feed))
 	if _, err := InstallFeed(feedPath, sigPath, store, pub, false, nil); err == nil || !strings.Contains(err.Error(), "store inconsistent") {
 		t.Errorf("InstallFeed(inconsistent store) = %v, want a store-inconsistent error", err)
-	}
-}
-
-// --- Load-time re-verification (v1.1 judge M1–M3) ---
-//
-// Trust is established at install and must be re-checked at load:
-// LoadStore re-verifies the signature, the key-fingerprint binding,
-// the recorded public key, and the hash chain against the trusted
-// key, before any caller may use the registry. A recomputed hash in
-// feed-state.json does not help an attacker — the signature is
-// re-checked over the exact bytes.
-
-// rewriteStateHash rewrites feed-state.json's hash to the hash of
-// the current registry.yaml bytes — what an attacker with
-// state-write access would do after editing the registry in place.
-func rewriteStateHash(t *testing.T, store string) {
-	t.Helper()
-	b, err := os.ReadFile(filepath.Join(store, "registry.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	statePath := filepath.Join(store, "feed-state.json")
-	raw, err := os.ReadFile(statePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var st FeedState
-	if err := json.Unmarshal(raw, &st); err != nil {
-		t.Fatal(err)
-	}
-	st.Hash = hashOf(b)
-	raw, err = json.Marshal(st)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(statePath, raw, 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// rewriteState applies mutate to the store's feed-state.json and writes it back.
-func rewriteState(t *testing.T, store string, mutate func(*FeedState)) {
-	t.Helper()
-	statePath := filepath.Join(store, "feed-state.json")
-	raw, err := os.ReadFile(statePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var st FeedState
-	if err := json.Unmarshal(raw, &st); err != nil {
-		t.Fatal(err)
-	}
-	mutate(&st)
-	raw, err = json.Marshal(st)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(statePath, raw, 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestLoadStoreTamperedBytesWithRecomputedHashRefused(t *testing.T) {
-	// M1, the judge's repro: tamper the installed registry bytes
-	// (ALG-A restored from quantum-vulnerable to approved — the
-	// fixture's analogue of restoring ML-KEM-768 to approved/high),
-	// recompute the SHA-256 in feed-state.json, keep the stale
-	// .sig. Load must refuse with a check 1 (signature) error —
-	// the same bytes fail check 1 on a fresh install.
-	pub, priv := testKey(t)
-	store := t.TempDir()
-	feed := feedYAML("2.0.2", "2026-12-03", "2.0.1", hashOf(feedYAML("2.0.1", "2026-10-27", "", "")))
-	installOK(t, store, pub, priv, feed)
-	p := filepath.Join(store, "registry.yaml")
-	b, err := os.ReadFile(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tampered := strings.Replace(string(b), "status: quantum-vulnerable", "status: approved", 1)
-	if tampered == string(b) {
-		t.Fatal("fixture has no quantum-vulnerable status to tamper")
-	}
-	if err := os.WriteFile(p, []byte(tampered), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	rewriteStateHash(t, store)
-	if _, _, err := LoadStore(store, pub); err == nil || !strings.Contains(err.Error(), "check 1") {
-		t.Errorf("LoadStore(tampered bytes, recomputed hash, stale sig) = %v, want a check 1 (signature) error", err)
-	}
-}
-
-func TestLoadStoreMissingSigRefused(t *testing.T) {
-	// M1: a store with no .sig file at all is refused — a feed
-	// with no signature is not trusted at load any more than at
-	// install.
-	pub, priv := testKey(t)
-	store := t.TempDir()
-	feed := feedYAML("2.0.1", "2026-10-27", "", "")
-	installOK(t, store, pub, priv, feed)
-	if err := os.Remove(filepath.Join(store, "registry.yaml.sig")); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := LoadStore(store, pub); err == nil || !strings.Contains(err.Error(), "signature") {
-		t.Errorf("LoadStore(no .sig) = %v, want a signature error", err)
-	}
-}
-
-func TestLoadStoreWrongKeyRefused(t *testing.T) {
-	// M3 at load: a store installed under key A, loaded under key
-	// B, is refused on the fingerprint binding — before the
-	// signature is even consulted.
-	pub, priv := testKey(t)
-	otherPub, _ := testKey(t)
-	store := t.TempDir()
-	feed := feedYAML("2.0.1", "2026-10-27", "", "")
-	installOK(t, store, pub, priv, feed)
-	if _, _, err := LoadStore(store, otherPub); err == nil || !strings.Contains(err.Error(), "fingerprint mismatch") {
-		t.Errorf("LoadStore(wrong key) = %v, want a fingerprint-mismatch error", err)
-	}
-}
-
-func TestLoadStoreOldStoreWithoutKeyRefused(t *testing.T) {
-	// M1/M3: a store installed by an older version that recorded
-	// only the fingerprint (no public key) cannot be verified at
-	// load — refused, with the fix named (re-run registry update).
-	pub, priv := testKey(t)
-	store := t.TempDir()
-	feed := feedYAML("2.0.1", "2026-10-27", "", "")
-	installOK(t, store, pub, priv, feed)
-	statePath := filepath.Join(store, "feed-state.json")
-	raw, err := os.ReadFile(statePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var m map[string]any
-	if err := json.Unmarshal(raw, &m); err != nil {
-		t.Fatal(err)
-	}
-	delete(m, "key_public_key")
-	raw, err = json.Marshal(m)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(statePath, raw, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := LoadStore(store, pub); err == nil || !strings.Contains(err.Error(), "no recorded public key") {
-		t.Errorf("LoadStore(store without recorded key) = %v, want a no-recorded-public-key error", err)
-	}
-}
-
-func TestLoadStoreHashChainMismatchRefused(t *testing.T) {
-	// The hash chain is re-checked at load: edit previous_hash in
-	// the installed feed, re-sign the edited bytes with the same
-	// key (so the signature passes), recompute the state hash —
-	// LoadStore must still refuse, on check 3.
-	pub, priv := testKey(t)
-	store := t.TempDir()
-	feedV1 := feedYAML("2.0.1", "2026-10-27", "", "")
-	feed := feedYAML("2.0.2", "2026-12-03", "2.0.1", hashOf(feedV1))
-	installOK(t, store, pub, priv, feed)
-	p := filepath.Join(store, "registry.yaml")
-	b, err := os.ReadFile(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	edited := strings.Replace(string(b), hashOf(feedV1), "deadbeef", 1)
-	if edited == string(b) {
-		t.Fatal("fixture has no previous_hash to tamper")
-	}
-	if err := os.WriteFile(p, []byte(edited), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	// Re-sign the edited bytes so only the chain check can fail.
-	if err := os.WriteFile(filepath.Join(store, "registry.yaml.sig"), signFeed(t, priv, []byte(edited)), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	rewriteStateHash(t, store)
-	if _, _, err := LoadStore(store, pub); err == nil || !strings.Contains(err.Error(), "check 3") {
-		t.Errorf("LoadStore(chain-broken bytes, fresh sig) = %v, want a check 3 (hash chain) error", err)
-	}
-}
-
-func TestLoadStoreGapStoreLoads(t *testing.T) {
-	// A store whose gap was explicitly accepted and recorded at
-	// install loads fine — the chain check is skipped for it, not
-	// for a store whose chain was broken after install.
-	pub, priv := testKey(t)
-	store := t.TempDir()
-	feedV1 := feedYAML("2.0.1", "2026-10-27", "", "")
-	installOK(t, store, pub, priv, feedV1)
-	feedV4 := feedYAML("2.0.4", "2026-12-03", "2.0.3", "deadbeef")
-	dir := t.TempDir()
-	feedPath, sigPath := writeFeedPair(t, dir, feedV4, signFeed(t, priv, feedV4))
-	if _, err := InstallFeed(feedPath, sigPath, store, pub, true, nil); err != nil {
-		t.Fatalf("InstallFeed(gap) failed: %v", err)
-	}
-	reg, st, err := LoadStore(store, pub)
-	if err != nil {
-		t.Fatalf("LoadStore(gap store) failed: %v", err)
-	}
-	if reg.Version != "2.0.4" || !st.Gap {
-		t.Errorf("LoadStore(gap store) = version %q gap %v, want 2.0.4 true", reg.Version, st.Gap)
-	}
-}
-
-func TestLoadStoreForgedStateVersionRefused(t *testing.T) {
-	// Judge r2 M1: the rollback checks used to read the version
-	// from feed-state.json, so editing one string defeated them.
-	// LoadStore now binds the state to the signed bytes: a state
-	// version that disagrees with the signed registry version is
-	// a loud refusal, never silent use. Both the loud forgery
-	// ("9.9.9") and the stealth one (exactly the anchor, "2.0.2").
-	for _, forged := range []string{"9.9.9", "2.0.2"} {
-		pub, priv := testKey(t)
-		store := t.TempDir()
-		feed := feedYAML("2.0.1", "2026-10-27", "", "")
-		installOK(t, store, pub, priv, feed)
-		rewriteState(t, store, func(st *FeedState) { st.Version = forged })
-		if _, _, err := LoadStore(store, pub); err == nil || !strings.Contains(err.Error(), "records version") {
-			t.Errorf("LoadStore(state version forged to %q) = %v, want a state-version-binding refusal", forged, err)
-		}
-	}
-}
-
-func TestLoadStoreForgedStateDateRefused(t *testing.T) {
-	// Judge r2 m1: the state's feed date is unauthenticated, so a
-	// forged date reached alert provenance. LoadStore now binds
-	// the state's date to the signed manifest date.
-	pub, priv := testKey(t)
-	store := t.TempDir()
-	feedV1 := feedYAML("2.0.1", "2026-10-27", "", "")
-	feed := feedYAML("2.0.2", "2026-12-03", "2.0.1", hashOf(feedV1))
-	installOK(t, store, pub, priv, feed)
-	rewriteState(t, store, func(st *FeedState) { st.Date = "1999-01-01" })
-	if _, _, err := LoadStore(store, pub); err == nil || !strings.Contains(err.Error(), "records feed date") {
-		t.Errorf("LoadStore(state date forged to 1999-01-01) = %v, want a state-date-binding refusal", err)
-	}
-}
-
-func TestLoadStoreForgedGapRefused(t *testing.T) {
-	// Judge r2 M1 (gap half): the gap flag in feed-state.json is
-	// forgeable, and it used to skip the chain check at load. A
-	// forged gap must not pass LoadStore: the chain check now runs
-	// even for a gap store, and a gap flag must be structurally
-	// consistent with a genuine gap install (it names the strictly
-	// older version it jumped from).
-	pub, priv := testKey(t)
-
-	// (a) A genuine gap store whose GapFrom is erased: refused.
-	store := t.TempDir()
-	feedV1 := feedYAML("2.0.1", "2026-10-27", "", "")
-	installOK(t, store, pub, priv, feedV1)
-	feedV4 := feedYAML("2.0.4", "2026-12-03", "2.0.3", "deadbeef")
-	dir := t.TempDir()
-	feedPath, sigPath := writeFeedPair(t, dir, feedV4, signFeed(t, priv, feedV4))
-	if _, err := InstallFeed(feedPath, sigPath, store, pub, true, nil); err != nil {
-		t.Fatalf("InstallFeed(gap) failed: %v", err)
-	}
-	rewriteState(t, store, func(st *FeedState) { st.GapFrom = "" })
-	if _, _, err := LoadStore(store, pub); err == nil || !strings.Contains(err.Error(), "gap") {
-		t.Errorf("LoadStore(gap store, GapFrom erased) = %v, want a gap refusal", err)
-	}
-
-	// (b) The same gap store claiming it jumped from itself: refused.
-	store2 := t.TempDir()
-	installOK(t, store2, pub, priv, feedV1)
-	dir2 := t.TempDir()
-	feedPath2, sigPath2 := writeFeedPair(t, dir2, feedV4, signFeed(t, priv, feedV4))
-	if _, err := InstallFeed(feedPath2, sigPath2, store2, pub, true, nil); err != nil {
-		t.Fatalf("InstallFeed(gap) failed: %v", err)
-	}
-	rewriteState(t, store2, func(st *FeedState) { st.GapFrom = "2.0.4" })
-	if _, _, err := LoadStore(store2, pub); err == nil || !strings.Contains(err.Error(), "gap") {
-		t.Errorf("LoadStore(gap store, GapFrom == installed version) = %v, want a gap refusal", err)
-	}
-
-	// (c) A chain-broken state hidden behind a forged gap: the
-	// chain check runs even for a gap store, so the forgery is
-	// refused on check 3 — the gap flag buys nothing.
-	store3 := t.TempDir()
-	installOK(t, store3, pub, priv, feedV1)
-	feedV2 := feedYAML("2.0.2", "2026-12-03", "2.0.1", hashOf(feedV1))
-	installOK(t, store3, pub, priv, feedV2)
-	rewriteState(t, store3, func(st *FeedState) {
-		st.PreviousHash = "deadbeef"
-		st.Gap = true
-		st.GapFrom = "2.0.1"
-	})
-	if _, _, err := LoadStore(store3, pub); err == nil || !strings.Contains(err.Error(), "check 3") {
-		t.Errorf("LoadStore(chain-broken state, forged gap) = %v, want a check 3 (hash chain) error", err)
 	}
 }

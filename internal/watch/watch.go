@@ -10,12 +10,9 @@
 // alerts fire on confidence drops, status demotions, family-level
 // weakening, agility drops at or above the flag thresholds, and
 // replacement weakening/removal — on algorithms the inventory uses
-// or the plan recommends. Since v1.2 they also fire when a registry
-// entry gains (or moves earlier) a CA-distrust date and the stored
-// scan's probed hosts chain through a CA using that algorithm
-// (Chrome's ECDSA P-256 CA distrust, 2027-03-15). Note-text edits,
-// size_notes changes, new unused algorithms, confidence increases
-// and status improvements are noise and never alert. A reformatted registry YAML with
+// or the plan recommends. Note-text edits, size_notes changes, new
+// unused algorithms, confidence increases and status improvements
+// are noise and never alert. A reformatted registry YAML with
 // identical semantics produces no alert and no state change: the
 // diff is semantic (registry.Diff on parsed entries, not bytes) and
 // the recorded feed hash is a hash of the parsed registry, not of
@@ -54,40 +51,6 @@ const (
 	AlertReplacementDemotion  = "replacement-demotion"
 	AlertReplacementRemoved   = "replacement-removed"
 	AlertFeedVerificationFail = "feed-verification-failed"
-	// AlertCADistrust (v1.2): a registry entry gained a CA-distrust
-	// date (or the date moved earlier) and probed hosts in the
-	// stored scan chain through a CA certificate using that
-	// algorithm — their chains break in Chrome on that date
-	// (ECDSA P-256 CAs, 2027-03-15). Severity Action: the fix
-	// (re-issue under a non-distrusted CA) is the operator's to
-	// chase with their CA, and the date does not move. Provenance
-	// is the distrust source/announcement, not the entry's
-	// confidence source. The Detail names the hosts and CA
-	// subjects from the stored probe evidence.
-	AlertCADistrust = "ca-distrust"
-	// AlertCARootDistrust: the root-only counterpart (Microsoft
-	// Trusted Root Program removing trust in ECDSA P-256 ROOT
-	// certificates, 2027-02-23). A distinct type, not a second
-	// ca-distrust alert: dedup is keyed by (type, version,
-	// affected set), so two same-type alerts for one algorithm
-	// in one feed would dedupe into one and the earlier Windows
-	// date could be swallowed by the Chrome alert. Exposure is
-	// root certs only — an intermediate-only chain never alerts
-	// here.
-	AlertCARootDistrust = "ca-root-distrust"
-	// AlertVerificationGap is a first-class alert for an unverified
-	// transition prefix (P1, judge r5): the recorded transition
-	// from the stored scan's registry version to the active
-	// registry could only be partially verified from signed
-	// material, so the run cannot confirm no weakening occurred
-	// in the unchecked step. It is a persistent condition, not a
-	// one-time event: it repeats every run until the user
-	// re-scans under the current registry or deletes the state,
-	// and it clears only then. It carries no affected algorithms
-	// — the weakening, if any, is in the unchecked step and is
-	// unknown — and its Detail names the unchecked span and
-	// whether any alert is on record in the history for it.
-	AlertVerificationGap = "verification-gap"
 )
 
 // MoscaMove is one finding whose Mosca risk moved between the old and
@@ -127,22 +90,6 @@ type Alert struct {
 	PlanMoves          []PlanMove  `json:"plan_moves,omitempty"`
 	Source             string      `json:"source"`
 	Date               string      `json:"date"`
-	// Detail is the decided change's one-line description (e.g.
-	// "confidence high -> medium; status approved -> watch"),
-	// set by DecideAlerts from the RegistryChange that produced
-	// the alert. It is serialized (json:"detail", omitted when
-	// empty) so the artifact carries the human-readable
-	// description, not just the structured fields: a reader of
-	// alerts.json alone must be able to tell what moved — in
-	// particular a verification-gap alert's Detail states
-	// whether the unchecked span has any alert on record,
-	// which is what distinguishes the honest case from the
-	// forged one, and that distinction must survive in the
-	// artifact, not only on stdout. A re-raised alert prints
-	// its real description even when the diff being printed is
-	// a different, empty one (m2, review r6). Agility-drop
-	// alerts leave it empty — their detail is the agility numbers.
-	Detail string `json:"detail,omitempty"`
 }
 
 // NewAlert builds an alert, refusing (with an error) any alert that
@@ -238,22 +185,8 @@ type AgilityComponents struct {
 // WatchState is the watch state file (watch-state.json). Alert history
 // is append-only; clearing history requires deleting the state file,
 // which causes re-alerting from scratch (the safe direction).
-// RegistrySource records which source the recorded registry came
-// from — "store" (a signed feed installed in the feed store),
-// "registry" (an explicit --registry file), or "embedded" (the
-// registry compiled into the binary). The PreviousHash binding on
-// the recorded registry (judge r4 M1) is attempted whenever the
-// active feed names the recorded version as its predecessor: a
-// match binds whatever the source — an explicit --registry file
-// pointing at the feed file itself is the previous feed's bytes
-// (m2, judge r5) — and a mismatch refuses loudly only for a
-// feed-recorded source, since an explicit file's bytes need not
-// be the feed's. Older states predate the field (""), which is
-// treated as "store" — fail-closed, since a recorded registry
-// from a feed is the common case.
 type WatchState struct {
 	RegistryVersion    string              `json:"registry_version"`
-	RegistrySource     string              `json:"registry_source,omitempty"`
 	FeedHash           string              `json:"feed_hash"`
 	AgilityTotal       int                 `json:"agility_total"`
 	AgilityComponents  AgilityComponents   `json:"agility_components"`
@@ -594,11 +527,10 @@ func detectFamilyWeakening(changes []registry.RegistryChange, oldReg *model.Regi
 // It implements ASSESSMENT-watch-v1.1.md §5 exactly: alert on
 // confidence drops, status demotions, family weakening, agility drops
 // at or above the thresholds, and replacement weakening/removal — for
-// algorithms the inventory uses or the plan recommends — plus, since
-// v1.2, CA-distrust dates that newly apply to probed hosts' chains.
-// Noise (note edits, new unused algorithms, confidence increases,
-// status improvements, candidate additions, pure reorders that keep
-// the primary, role and deprecation-date edits) never alerts. The agility
+// algorithms the inventory uses or the plan recommends. Noise (note
+// edits, new unused algorithms, confidence increases, status
+// improvements, candidate additions, pure reorders that keep the
+// primary, role and deprecation-date edits) never alerts. The agility
 // score is recorded on every alert as before/after/delta, and the
 // numbers are always printed alongside the severity label by the
 // caller.
@@ -649,11 +581,6 @@ func DecideAlerts(in DecideInput) ([]Alert, error) {
 		if err != nil {
 			return nil, err
 		}
-		// Carry the decided change's description (m2): the
-		// family alert's stdout line is rendered from the
-		// family branch, but a re-raised copy must still
-		// describe the move that produced it.
-		a.Detail = prov.Detail()
 		alerts = append(alerts, a)
 		for _, id := range ev.moved {
 			subsumed[id] = true
@@ -745,73 +672,7 @@ func DecideAlerts(in DecideInput) ([]Alert, error) {
 		if err != nil {
 			return nil, err
 		}
-		// Carry the decided change's description (m2): alertLine
-		// renders the description from the diff being printed,
-		// which is empty for a re-raised alert — so the alert
-		// itself carries the description of the move that
-		// produced it, and alertLine falls back to it.
-		a.Detail = c.Detail()
 		alerts = append(alerts, a)
-	}
-
-	// CA-distrust alerts (v1.2 any-CA / Windows root-only): an
-	// entry that gained a distrust date, or whose date moved
-	// earlier, alerts when the stored scan's probed hosts chain
-	// through a CA certificate using that algorithm — for the
-	// root-only date, through a ROOT certificate using it.
-	// Unlike the per-algorithm alerts above this does not require
-	// the algorithm in the findings or the plan — the exposure
-	// lives in the probe chain evidence, and a host can break
-	// with no ECDSA-P256 finding anywhere in the code inventory.
-	// It is also not subsumed by a family event: different fact,
-	// different fix (re-issue under a non-distrusted CA). A date
-	// moved later or removed is an improvement and never alerts.
-	// Stored scans from before v1.2 carry no chain evidence and
-	// cannot alert — the host needs a re-probe; watch never
-	// invents chain data. Reachability limit, same for both
-	// dates: on the embedded-registry path the exposure surfaces
-	// at probe/scan/report time; the watch alert fires when the
-	// date arrives via a signed feed after evidence was recorded.
-	for _, c := range in.Changes {
-		if c.Kind == "removed" {
-			continue
-		}
-		for _, d := range []struct {
-			field, after, source, announced, alertType string
-			rootOnly                                   bool
-		}{
-			{"ca_distrust_after", c.CADistrustAfter, c.CADistrustSource, c.CADistrustAnnounced, AlertCADistrust, false},
-			{"ca_root_distrust_after", c.CARootDistrustAfter, c.CARootDistrustSource, c.CARootDistrustAnnounced, AlertCARootDistrust, true},
-		} {
-			if d.after == "" {
-				continue
-			}
-			if c.Kind == "changed" {
-				fc, ok := fieldChange(c, d.field)
-				if !ok || fc.New == "" || (fc.Old != "" && fc.New >= fc.Old) {
-					continue // unchanged, removed, or moved later
-				}
-			}
-			hosts := distrustExposure(in.NewResult.Probes, c.Algorithm, d.rootOnly,
-				model.LegacyAnchorEvidence(in.OldResult.Probes, in.OldResult.RegistryVersion))
-			if len(hosts) == 0 {
-				continue // no probed host chains through such a CA
-			}
-			a, err := NewAlert(d.alertType, SeverityAction, newVersion, in.FeedDate,
-				[]string{c.Algorithm}, c.Family, agilityBefore, agilityAfter,
-				d.source, d.announced)
-			if err != nil {
-				return nil, err
-			}
-			if d.rootOnly {
-				a.Detail = fmt.Sprintf("ca_root_distrust_after %s; probed host(s) chain through a %s root CA: %s; Windows removes trust in such P-256 roots from %s",
-					distrustMove(c, d.field, d.after), c.Algorithm, strings.Join(hosts, ", "), d.after)
-			} else {
-				a.Detail = fmt.Sprintf("ca_distrust_after %s; probed host(s) chain through a %s CA: %s; Chrome rejects such chains from %s",
-					distrustMove(c, d.field, d.after), c.Algorithm, strings.Join(hosts, ", "), d.after)
-			}
-			alerts = append(alerts, a)
-		}
 	}
 
 	// Agility drop attributable to the registry change: the re-scores
@@ -855,18 +716,15 @@ func DecideAlerts(in DecideInput) ([]Alert, error) {
 		}
 		sort.Strings(affected)
 		// Provenance: the first affected entry's source/date; if no
-		// single entry can be blamed, the drop is an aggregate
-		// effect (e.g. a replacement-candidate removal, which
-		// movedDown does not count) — cite the confidence sources
-		// of every changed entry that could have moved it, instead
-		// of inventing a source. When no change carries provenance
-		// at all, aggregateProvenance says so explicitly.
+		// single entry can be blamed, the registry itself is cited
+		// (version + feed date), never left blank.
 		source, date := "", ""
 		if len(affected) > 0 {
 			prov := byAlg[affected[0]]
 			source, date = prov.ConfidenceSource, prov.ConfidenceDate
 		} else {
-			source, date = aggregateProvenance(in.Changes, in.FeedDate, newVersion)
+			source = "registry " + newVersion + " (agility re-score)"
+			date = in.FeedDate
 		}
 		a, err := NewAlert(AlertAgilityDrop, severity, newVersion, in.FeedDate,
 			affected, "", agilityBefore, agilityAfter, source, date)
@@ -927,104 +785,6 @@ func DecideAlerts(in DecideInput) ([]Alert, error) {
 		return fi < fj
 	})
 	return alerts, nil
-}
-
-// distrustExposure returns one "host (CA subject, …)" string per
-// probed host whose recorded CA chain contains a CA certificate
-// using algID, sorted by host with subjects sorted and deduplicated.
-// Only IsCA certificates count — the same offender rule as the
-// probe's chain check. With rootOnly, only root certificates
-// (self-signed; legacy anchor fallback for pre-self_signed scans)
-// count: the Windows date names roots, and an intermediate-only
-// chain — including a locally-trusted intermediate acting as
-// trust anchor — must not alert on it. Probes with no chain evidence (pre-v1.2 scans, handshake
-// errors) never match.
-func distrustExposure(probes []model.ProbeResult, algID string, rootOnly, legacyAnchor bool) []string {
-	byHost := map[string]map[string]bool{}
-	for _, p := range probes {
-		for _, cc := range p.CAChain {
-			// On-chain CA certs only: stray/alternate evidence
-			// must not fabricate exposure the verdict denied.
-			if !cc.OnChain || (!cc.IsCA && !cc.TrustAnchor) || cc.KeyAlgorithm != algID {
-				continue
-			}
-			if rootOnly && !cc.IsRootForEvidence(legacyAnchor) {
-				continue
-			}
-			if byHost[p.Host] == nil {
-				byHost[p.Host] = map[string]bool{}
-			}
-			byHost[p.Host][model.SanitizeCertName(cc.Subject)] = true
-		}
-	}
-	hosts := make([]string, 0, len(byHost))
-	for h := range byHost {
-		hosts = append(hosts, h)
-	}
-	sort.Strings(hosts)
-	out := make([]string, 0, len(hosts))
-	for _, h := range hosts {
-		subjects := make([]string, 0, len(byHost[h]))
-		for s := range byHost[h] {
-			subjects = append(subjects, s)
-		}
-		sort.Strings(subjects)
-		out = append(out, fmt.Sprintf("%s (%s)", h, strings.Join(subjects, ", ")))
-	}
-	return out
-}
-
-// distrustMove renders a distrust-date move for the alert Detail:
-// "(none) -> 2027-03-15" for a newly added date (including a newly
-// added algorithm), "2027-06-01 -> 2027-03-15" for a date moved
-// earlier. field/after select the any-CA or root-only date.
-func distrustMove(c registry.RegistryChange, field, after string) string {
-	if fc, ok := fieldChange(c, field); ok && fc.Old != "" {
-		return fc.Old + " -> " + fc.New
-	}
-	return "(none) -> " + after
-}
-
-// aggregateProvenance cites the confidence sources of the registry
-// changes behind an agility drop that no single entry can be blamed
-// for. Only changes that could have moved agility are cited: downward
-// moves (confidence drop, status demotion) and replacement-candidate
-// changes. Distinct sources are joined in diff order; the date is
-// the latest confidence date among them, or the feed date when none
-// carries a date. When no change carries a source at all —
-// unreachable in practice, since every entry requires one — the
-// fallback says so explicitly instead of presenting a made-up source
-// as a real one.
-func aggregateProvenance(changes []registry.RegistryChange, feedDate, version string) (string, string) {
-	seen := map[string]bool{}
-	var sources []string
-	latest := ""
-	for _, c := range changes {
-		_, hasRepl := fieldChange(c, "replacement_candidates")
-		if !movedDown(c) && !hasRepl {
-			continue
-		}
-		if c.ConfidenceSource == "" {
-			continue
-		}
-		if !seen[c.ConfidenceSource] {
-			seen[c.ConfidenceSource] = true
-			sources = append(sources, c.ConfidenceSource)
-		}
-		if c.ConfidenceDate > latest {
-			latest = c.ConfidenceDate
-		}
-	}
-	if len(sources) == 0 {
-		return "registry " + version + " (agility re-score: no single entry to blame and no changed entry carries a confidence source — aggregate effect, see rescore-diff.json)", feedDate
-	}
-	if latest == "" {
-		latest = feedDate
-	}
-	if len(sources) == 1 {
-		return sources[0], latest
-	}
-	return strings.Join(sources, "; ") + " (aggregate agility re-score, registry " + version + ")", latest
 }
 
 // planMoveMatches reports whether a plan move for finding f is

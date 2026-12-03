@@ -2,17 +2,14 @@
 //
 // Diff compares two registries field by field and reports only
 // material moves: status, confidence, family, role, swap cost,
-// deprecation/disallowance dates, CA-distrust dates, and
-// replacement-candidate sets
+// deprecation/disallowance dates, and replacement-candidate sets
 // (IDs and families, in registry order — a reorder is a change).
 // Cosmetic edits produce no entry at all: note text (including
 // replacement-candidate notes), size_notes, confidence_source /
-// confidence_date wording, ca_distrust_source /
-// ca_distrust_announced and ca_root_distrust_source /
-// ca_root_distrust_announced wording, assumption and standard strings
-// are not semantic, so a reformatted or reworded registry with
-// identical semantics diffs to nothing (ASSESSMENT-watch-v1.1 §5:
-// routine edits never alert). Added and removed algorithms are entries too — the
+// confidence_date wording, assumption and standard strings are not
+// semantic, so a reformatted or reworded registry with identical
+// semantics diffs to nothing (ASSESSMENT-watch-v1.1 §5: routine edits
+// never alert). Added and removed algorithms are entries too — the
 // caller decides whether an addition matters (an added algorithm
 // nothing uses is noise); a removal of an inventory algorithm is a
 // hard error upstream (rescoreResult, W-12), never a silent drop.
@@ -22,7 +19,6 @@
 package registry
 
 import (
-	"fmt"
 	"sort"
 	"strings"
 
@@ -31,7 +27,7 @@ import (
 
 // FieldChange is one semantic field that moved on one algorithm.
 type FieldChange struct {
-	Field string `json:"field"` // status | confidence | family | role | swap_cost | deprecated_after | disallowed_after | ca_distrust_after | ca_root_distrust_after | replacement_candidates
+	Field string `json:"field"` // status | confidence | family | role | swap_cost | deprecated_after | disallowed_after | replacement_candidates
 	Old   string `json:"old"`
 	New   string `json:"new"`
 }
@@ -39,10 +35,10 @@ type FieldChange struct {
 // RegistryChange is one algorithm's semantic move between two
 // registries. Kind is "changed", "added" or "removed". For "changed",
 // Changes lists the material fields that moved (sorted by field);
-// Family/Status/Confidence/ConfidenceSource/ConfidenceDate and the
-// CADistrust* fields carry the NEW entry's values (the OLD entry's
-// for "removed", the new entry's for "added"), so an alert can cite
-// the current state and its provenance without a second lookup.
+// Family/Status/Confidence/ConfidenceSource/ConfidenceDate carry the
+// NEW entry's values (the OLD entry's for "removed", the new entry's
+// for "added"), so an alert can cite the current state and its
+// provenance without a second lookup.
 type RegistryChange struct {
 	Algorithm        string        `json:"algorithm"`
 	Kind             string        `json:"kind"` // changed | added | removed
@@ -52,36 +48,6 @@ type RegistryChange struct {
 	Confidence       string        `json:"confidence,omitempty"`
 	ConfidenceSource string        `json:"confidence_source,omitempty"`
 	ConfidenceDate   string        `json:"confidence_date,omitempty"`
-	// CADistrust* is the entry's CA-distrust date and provenance
-	// (v1.2), carried for the watch ca-distrust alert.
-	CADistrustAfter     string `json:"ca_distrust_after,omitempty"`
-	CADistrustSource    string `json:"ca_distrust_source,omitempty"`
-	CADistrustAnnounced string `json:"ca_distrust_announced,omitempty"`
-	// CARootDistrust* is the root-only counterpart (Windows
-	// P-256 roots, 2027-02-23), carried for the watch
-	// ca-root-distrust alert.
-	CARootDistrustAfter     string `json:"ca_root_distrust_after,omitempty"`
-	CARootDistrustSource    string `json:"ca_root_distrust_source,omitempty"`
-	CARootDistrustAnnounced string `json:"ca_root_distrust_announced,omitempty"`
-}
-
-// Detail renders the change's field moves as one line, e.g.
-// "confidence high -> medium; status approved -> watch" (an added
-// or removed algorithm renders as "added <id>" / "removed <id>").
-// It is the single rendering shared by alertLine (which renders
-// the deciding diff's moves) and DecideAlerts (which carries it on
-// the alert), so a re-raised alert prints its real description
-// even when the diff being printed is a different, empty one
-// (m2, review r6) — the two can never drift apart.
-func (c RegistryChange) Detail() string {
-	var moves []string
-	for _, fc := range c.Changes {
-		moves = append(moves, fmt.Sprintf("%s %s -> %s", fc.Field, fc.Old, fc.New))
-	}
-	if c.Kind == "added" || c.Kind == "removed" {
-		moves = append(moves, fmt.Sprintf("%s %s", c.Kind, c.Algorithm))
-	}
-	return strings.Join(moves, "; ")
 }
 
 // Diff returns the semantic diff of old vs new, sorted by algorithm
@@ -124,20 +90,12 @@ func Diff(old, new *model.Registry) []RegistryChange {
 				Algorithm: id, Kind: "removed",
 				Family: o.Family, Status: o.Status, Confidence: o.Confidence,
 				ConfidenceSource: o.ConfidenceSource, ConfidenceDate: o.ConfidenceDate,
-				CADistrustAfter: o.CADistrustAfter, CADistrustSource: o.CADistrustSource,
-				CADistrustAnnounced: o.CADistrustAnnounced,
-				CARootDistrustAfter: o.CARootDistrustAfter, CARootDistrustSource: o.CARootDistrustSource,
-				CARootDistrustAnnounced: o.CARootDistrustAnnounced,
 			})
 		case !inOld && inNew:
 			out = append(out, RegistryChange{
 				Algorithm: id, Kind: "added",
 				Family: n.Family, Status: n.Status, Confidence: n.Confidence,
 				ConfidenceSource: n.ConfidenceSource, ConfidenceDate: n.ConfidenceDate,
-				CADistrustAfter: n.CADistrustAfter, CADistrustSource: n.CADistrustSource,
-				CADistrustAnnounced: n.CADistrustAnnounced,
-				CARootDistrustAfter: n.CARootDistrustAfter, CARootDistrustSource: n.CARootDistrustSource,
-				CARootDistrustAnnounced: n.CARootDistrustAnnounced,
 			})
 		default:
 			if changes := diffEntry(o, n); len(changes) > 0 {
@@ -145,11 +103,6 @@ func Diff(old, new *model.Registry) []RegistryChange {
 					Algorithm: id, Kind: "changed", Changes: changes,
 					Family: n.Family, Status: n.Status, Confidence: n.Confidence,
 					ConfidenceSource: n.ConfidenceSource, ConfidenceDate: n.ConfidenceDate,
-					CADistrustAfter: n.CADistrustAfter, CADistrustSource: n.CADistrustSource,
-					CADistrustAnnounced:     n.CADistrustAnnounced,
-					CARootDistrustAfter:     n.CARootDistrustAfter,
-					CARootDistrustSource:    n.CARootDistrustSource,
-					CARootDistrustAnnounced: n.CARootDistrustAnnounced,
 				})
 			}
 		}
@@ -173,8 +126,6 @@ func diffEntry(old, new model.AlgorithmEntry) []FieldChange {
 	add("swap_cost", old.SwapCost, new.SwapCost)
 	add("deprecated_after", old.DeprecatedAfter, new.DeprecatedAfter)
 	add("disallowed_after", old.DisallowedAfter, new.DisallowedAfter)
-	add("ca_distrust_after", old.CADistrustAfter, new.CADistrustAfter)
-	add("ca_root_distrust_after", old.CARootDistrustAfter, new.CARootDistrustAfter)
 	add("replacement_candidates", candidateSignature(old.ReplacementCandidates), candidateSignature(new.ReplacementCandidates))
 	sort.Slice(out, func(i, j int) bool { return out[i].Field < out[j].Field })
 	return out
