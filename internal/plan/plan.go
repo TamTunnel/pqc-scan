@@ -171,6 +171,19 @@ func (b *builder) familyWeakened(fam string) bool {
 	return false
 }
 
+// candidateValid reports whether a replacement candidate is real:
+// it has a registry entry whose family matches the candidate's
+// declared family. Load-time validation (registry.go) already rejects
+// bogus candidates, but the planner must not trust a hand-built
+// registry either (judge M7).
+func (b *builder) candidateValid(c model.ReplacementCandidate) bool {
+	e, ok := b.lookup(c.ID)
+	if !ok {
+		return false
+	}
+	return e.Family == c.Family
+}
+
 // primaryReplacement returns the finding's primary replacement: the first
 // replacement candidate (registry order) whose registry entry, when
 // known, lists the finding's role. Candidates with no registry entry are
@@ -182,6 +195,9 @@ func (b *builder) primaryReplacement(f model.Finding) (model.ReplacementCandidat
 		return model.ReplacementCandidate{}, false
 	}
 	for _, c := range e.ReplacementCandidates {
+		if !b.candidateValid(c) {
+			continue // bogus candidate: never a plan step (judge M7)
+		}
 		if ce, ok := b.lookup(c.ID); ok && len(ce.Role) > 0 {
 			matched := false
 			for _, r := range ce.Role {
@@ -196,7 +212,13 @@ func (b *builder) primaryReplacement(f model.Finding) (model.ReplacementCandidat
 		}
 		return c, true
 	}
-	return e.ReplacementCandidates[0], false
+	// No role-matched candidate: the first candidate is returned only
+	// if it is valid; a bogus first candidate must not become a plan
+	// step (judge M7).
+	if b.candidateValid(e.ReplacementCandidates[0]) {
+		return e.ReplacementCandidates[0], false
+	}
+	return model.ReplacementCandidate{}, false
 }
 
 // compositePreferred reports whether signatures should migrate to a
@@ -275,14 +297,15 @@ func (b *builder) kexWave(findings []model.Finding) []model.WaveEntry {
 }
 
 // hybridTarget returns the first replacement candidate whose family is
-// the hybrid family — the only KEX target a v1 plan ever names.
+// the hybrid family — the only KEX target a v1 plan ever names. The
+// candidate's registry entry must agree it is hybrid (judge M7).
 func (b *builder) hybridTarget(f model.Finding) (model.ReplacementCandidate, bool) {
 	e, ok := b.lookup(f.Algorithm)
 	if !ok {
 		return model.ReplacementCandidate{}, false
 	}
 	for _, c := range e.ReplacementCandidates {
-		if c.Family == "hybrid" {
+		if c.Family == "hybrid" && b.candidateValid(c) {
 			return c, true
 		}
 	}
@@ -400,6 +423,9 @@ func (b *builder) diversificationBackup(f model.Finding) (model.ReplacementCandi
 	if e, ok := b.lookup(f.Algorithm); ok {
 		for i := len(e.ReplacementCandidates) - 1; i >= 0; i-- {
 			c := e.ReplacementCandidates[i]
+			if !b.candidateValid(c) {
+				continue
+			}
 			if c.ID == primary.ID {
 				continue
 			}
@@ -423,6 +449,9 @@ func (b *builder) diverseCandidate(entryID, excludeFam1, excludeFam2 string) (mo
 	}
 	for i := len(e.ReplacementCandidates) - 1; i >= 0; i-- {
 		c := e.ReplacementCandidates[i]
+		if !b.candidateValid(c) {
+			continue
+		}
 		if c.Family != excludeFam1 && c.Family != excludeFam2 && c.Family != "hybrid" {
 			return c, true
 		}

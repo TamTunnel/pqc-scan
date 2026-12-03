@@ -2,7 +2,9 @@ package policy
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/tamtunnel/pqc-scan/internal/model"
@@ -49,8 +51,19 @@ func TestLoadPolicyRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadPolicy: %v", err)
 	}
-	if len(p.Deny) != 5 {
+	if len(p.Deny) != 10 {
 		t.Fatalf("default policy has %d entries: %v", len(p.Deny), p.Deny)
+	}
+	for _, want := range []string{"RSA-*", "UNKNOWN-rsa", "UNKNOWN-ssh-key", "UNKNOWN-encrypted-key"} {
+		found := false
+		for _, d := range p.Deny {
+			if d == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("default policy missing %q: %v", want, p.Deny)
+		}
 	}
 	if _, err := LoadPolicy(filepath.Join(dir, "missing.yaml")); err == nil {
 		t.Fatalf("expected error for missing policy file")
@@ -115,13 +128,27 @@ func TestCheckPassesOnHybridIntroduction(t *testing.T) {
 }
 
 func TestCheckApprovedStatusNotDenied(t *testing.T) {
-	// Even if a deny pattern textually matches, a finding whose
-	// registry Status is not quantum-vulnerable does not fail.
+	// A deny-pattern match excused only by an approved registry status
+	// is a status override (judge M6): denied() itself does not count
+	// it as a violation, but the check as a whole fails unless the
+	// caller explicitly allows status overrides. The deny list is
+	// authoritative over registry status.
 	pol, _ := ParsePolicy([]byte("deny:\n  - RSA-*\n"))
 	baseline := []model.Finding{}
 	current := []model.Finding{finding("code|RSA-2048|b.go|2", "RSA-2048", "approved")}
-	if failed, _ := Check(baseline, current, pol); failed {
-		t.Fatalf("approved-status finding must not fail")
+	if failed, _ := Check(baseline, current, pol); !failed {
+		t.Fatalf("approved-status RSA-2048 must fail the check as a status override")
+	}
+	failed, _, deniedList, overridden := CheckDetailed(baseline, current, pol)
+	if failed && len(deniedList) != 0 {
+		t.Fatalf("approved-status finding must be an override, not a denial: denied = %v", deniedList)
+	}
+	if len(overridden) != 1 || overridden[0].Algorithm != "RSA-2048" {
+		t.Fatalf("overridden = %v, want the RSA-2048 finding", overridden)
+	}
+	// With the explicit opt-in, the override is reported but does not fail.
+	if failed, _, _, _ := CheckWithOverrides(baseline, current, pol, true); failed {
+		t.Fatalf("override allowed explicitly must not fail")
 	}
 	// ...but with no Status at all the pattern decides, fail-closed.
 	current[0].Status = ""
@@ -192,5 +219,96 @@ func TestBaselineSaveLoad(t *testing.T) {
 	}
 	if _, err := LoadBaseline(filepath.Join(dir, "nope.json")); err == nil {
 		t.Fatalf("expected error for missing baseline")
+	}
+}
+
+// Judge M4: UNKNOWN-* ids and non-standard RSA sizes are denied by the
+// default policy — a finding whose exact size is not in the registry
+// must not slip past the gate.
+func TestCheckDeniesUnknownAlgorithms(t *testing.T) {
+	pol, err := DefaultPolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, algo := range []string{"UNKNOWN-rsa", "UNKNOWN-dsa", "UNKNOWN-ecdsa", "UNKNOWN-ssh-key", "UNKNOWN-encrypted-key", "RSA-8192", "RSA-3072"} {
+		current := []model.Finding{finding("code|"+algo+"|b.go|2", algo, "quantum-vulnerable")}
+		if failed, _ := Check(nil, current, pol); !failed {
+			t.Fatalf("check must fail on new %s", algo)
+		}
+	}
+}
+
+// Judge M10: a missing baseline is a helpful error, not a raw open
+// error — it must say how to generate one.
+func TestLoadBaselineMissingHint(t *testing.T) {
+	_, err := LoadBaseline(filepath.Join(t.TempDir(), "baseline.json"))
+	if err == nil {
+		t.Fatal("expected error for missing baseline")
+	}
+	if !strings.Contains(err.Error(), "baseline not found") || !strings.Contains(err.Error(), "pqc scan") {
+		t.Fatalf("missing-baseline error = %q, want the generate hint", err.Error())
+	}
+}
+
+// Judge M5: the committed baseline is the authority. A baseline file
+// modified in the working tree is reported, and the committed version
+// loads from the git ref.
+func TestBaselineGitRefAndStatus(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	dir := t.TempDir()
+	run := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	run("init", "-q")
+	path := filepath.Join(dir, "baseline.json")
+	committed := []model.Finding{finding("code|ECDSA-P256|a.go|1", "ECDSA-P256", "quantum-vulnerable")}
+	if err := SaveBaseline(path, committed); err != nil {
+		t.Fatal(err)
+	}
+	run("add", "baseline.json")
+	run("commit", "-q", "-m", "baseline")
+	// The committed baseline loads from the ref even after the file
+	// is tampered with in the working tree.
+	tampered := append(append([]model.Finding{}, committed...),
+		finding("code|RSA-2048|b.go|2", "RSA-2048", "quantum-vulnerable"))
+	if err := SaveBaseline(path, tampered); err != nil {
+		t.Fatal(err)
+	}
+	status, err := BaselineGitStatus(path, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Contract: "" = clean, otherwise the git porcelain status
+	// (e.g. "M baseline.json") — the caller treats any non-empty
+	// status as dirty.
+	if status == "" || !strings.Contains(status, "baseline.json") {
+		t.Fatalf("BaselineGitStatus = %q, want the porcelain status for baseline.json", status)
+	}
+	fromRef, err := LoadBaselineFromGitRef("HEAD", "baseline.json", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fromRef) != 1 || fromRef[0].Algorithm != "ECDSA-P256" {
+		t.Fatalf("LoadBaselineFromGitRef(HEAD) = %v, want the committed baseline without RSA", fromRef)
+	}
+	// An untracked baseline is reported as untracked.
+	other := filepath.Join(dir, "other.json")
+	if err := SaveBaseline(other, committed); err != nil {
+		t.Fatal(err)
+	}
+	status, err = BaselineGitStatus(other, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(status, "??") {
+		t.Fatalf("BaselineGitStatus(untracked) = %q, want the ?? porcelain status", status)
 	}
 }

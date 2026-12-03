@@ -59,7 +59,12 @@ certificates, code or traffic. In minutes it produces:
 - **A live TLS probe** (`pqc probe`) that runs two handshakes per host
   — hybrid-first and hybrid-only — and flags a host that negotiates
   hybrid when it is the only option but picks classical when both are
-  offered. That is a *downgrade finding*, not a pass.
+  offered. That is a *downgrade finding*, not a pass. In practice the
+  probe's ceiling on real hosts is **downgrade-candidate**: every
+  public host tested so far rejects a hybrid-only offer (server
+  policy), so hybrid support cannot be verified and the probe says so
+  instead of claiming a proven downgrade. A proven downgrade needs a
+  successful hybrid-only handshake; see residual risks.
 - **CI gating** (`pqc check` / `pqc diff`) — fail a pull request that
   introduces a new quantum-vulnerable algorithm versus a baseline.
 
@@ -87,13 +92,78 @@ cp ./pqc-out/scan.json baseline.json
 ./pqc check --baseline baseline.json .
 ./pqc diff --baseline baseline.json .
 
-# Regenerate reports from a saved scan
-./pqc report --cbom ./pqc-out/scan.json --out ./pqc-out
+# Regenerate reports from a saved scan (--scan is primary;
+# --cbom is a deprecated alias for the same flag)
+./pqc report --scan ./pqc-out/scan.json --out ./pqc-out
 ```
 
 `pqc scan` always exits 0 unless an error occurs. `pqc check` exits 1
 if the policy fails. `pqc diff` exits 0. Offline by default, no
 telemetry; the only network use is `pqc probe` against hosts you name.
+
+## Gate integrity — the deny list is authoritative
+
+A scanner that can be talked out of its own findings manufactures
+assurance. Two rules keep the gate honest:
+
+- **The baseline is the committed baseline (M5).** In a git repo,
+  `pqc check` fails if `baseline.json` differs from the committed
+  HEAD or is untracked — a PR must not add crypto and whitelist it
+  in the same change. In CI, gate against the base branch explicitly:
+  `pqc check --baseline baseline.json --baseline-ref origin/main .`
+  reads the baseline from that ref, ignoring the PR checkout
+  entirely. `--allow-baseline-change` accepts a changed baseline
+  (loudly, on stderr) for the deliberate case — a baseline update
+  belongs in its own reviewed PR. Outside a git repo the baseline
+  cannot be verified; the check warns and proceeds (documented
+  limitation — do not rely on it in CI).
+- **A registry edit cannot silently demote a denied algorithm
+  (M6).** The deny list wins over registry status: a `--registry`
+  file marking RSA-2048 `approved` still fails the check, reported
+  as a status override. `--allow-status-override` accepts it
+  (loudly, on stderr). The same rule applies to `UNKNOWN-*`
+  findings: an RSA key of unrecognised size, an unparseable OpenSSH
+  key, or an encrypted key the scanner cannot open is
+  quantum-vulnerable and denied until it is identified — never
+  silently clean.
+- **Replacement candidates are validated at load (M7).** A
+  `replacement_candidates` entry whose id is not in the registry, or
+  whose declared family disagrees with the entry, is a hard load
+  error — a typo can never become a plan step.
+- **`pqc report` refuses a CBOM as input (M9).** `report --scan`
+  takes a `scan.json`; passing a `cbom.json` fails with a clear
+  error instead of silently regenerating empty reports and
+  overwriting the inventory.
+
+## Coverage — what the scan looks at, and what it skips
+
+- `vendor/` is scanned: vendored crypto is compiled into the binary
+  and is a genuine migration surface.
+- `node_modules/` and `dist/` are skipped by default: they are
+  third-party trees / build artifacts whose crypto is the
+  dependencies' (type declarations and built copies of `src/` drown
+  the repo's own inventory). They are **recorded, not silent**:
+  `scan.json` lists them in `skipped_dirs` with file counts, the
+  scan prints a stderr warning, and the reports note them. Use
+  `pqc scan --include-all` to scan them too. Only VCS metadata
+  (`.git`, `.hg`, `.svn`) is skipped without a count.
+- Files over 5 MiB and unreadable files are recorded in
+  `skipped_files` with a reason; a scan reporting 0 findings with
+  non-empty skipped lists is not a clean bill of health. An empty
+  scan writes `"findings": []`, never `null`.
+- Scan outputs default to `<root>/pqc-out` (never the scanned root
+  itself, and never the caller's working directory when the root is
+  elsewhere); `--out` overrides.
+- **Python limits.** `from hashlib import md5`, aliased imports
+  (`import hashlib as h`), `hashlib.new(<variable>)` and
+  `getattr(hashlib, "md5")()` are resolved. A `getattr` whose
+  algorithm name is itself a variable is reported as `UNKNOWN-hash`
+  (0.5) rather than dropped; a variable JWT algorithm in JS is
+  `UNKNOWN-jwt`. Line-level rules miss multi-line tokens.
+- **Agility is capped, not gameable (M8).** A quantum-vulnerable
+  finding earns no fallback or diversity credit, and any repo
+  carrying one caps at 40/100. The board report leads with Mosca
+  risk first when any finding is high-risk.
 
 ## Architecture
 
@@ -123,6 +193,7 @@ recorded in every CBOM, and `diff` warns on mismatch.
 **Is my code changed?** No. The scanner only reads files and, for
 `probe`, makes TLS handshakes to hosts you name. It holds no
 production credentials and writes only to the `--out` directory.
+The scanner finds signature uses; it does not migrate them.
 
 **Does it include my private keys in the CBOM?** No. Only
 fingerprints and metadata are recorded. Evidence that looks like a PEM
@@ -212,7 +283,6 @@ workflows/pqc.yml` for an example that builds the binary, runs
   1.24. There is no functional gap: X25519MLKEM768 is offered live
   by the Go 1.26 stdlib, and the probe, scanner and CBOM validation
   all pass. Re-test on a 1.27 toolchain before claiming 1.27.
-  The scanner finds signature uses; it does not migrate them.
 - **Coverage limits.** The scanner cannot see inside unreadable
   firmware or HSM-bound keys; those are reported as unknown / manual
   review, never hidden as clean. False positives and negatives are
@@ -220,14 +290,16 @@ workflows/pqc.yml` for an example that builds the binary, runs
   can be checked.
 - **TLS probe: hybrid-only handshakes fail against real hosts, and
   `downgrade-candidate` is the ceiling there.** Verified 2026-12-03
-  with two independent clients (a minimal Go stdlib probe and OpenSSL
-  3.5.4 `s_client`, both through the same egress proxy): offering
-  only X25519MLKEM768 to google.com, cloudflare.com, github.com,
-  amazon.com, apple.com, microsoft.com, wikipedia.org, nginx.org,
-  openai.com and anthropic.com all return a TLS handshake_failure
-  alert, while the same clients negotiate hybrid-first (server picks
-  X25519) and hybrid+P-256+P-384 (server picks P-256) — and fail
-  again on hybrid+P-521 and hybrid+X448. The cause is **server
+  with two independent clients, both through the same egress proxy:
+  the minimal Go stdlib probe ran all ten hosts (google.com,
+  cloudflare.com, github.com, amazon.com, apple.com, microsoft.com,
+  wikipedia.org, nginx.org, openai.com, anthropic.com), and OpenSSL
+  3.5.4 `s_client` ran google.com and cloudflare.com only — the
+  earlier wording implied OpenSSL ran all ten; it did not. Offering
+  only X25519MLKEM768 to all ten hosts returns a TLS
+  handshake_failure alert, while both clients negotiate hybrid-first
+  (server picks X25519) and hybrid+P-256+P-384 (server picks P-256)
+  — and fail again on hybrid+P-521 and hybrid+X448. The cause is **server
   policy**, not Go's ClientHello and not the proxy: the offer must
   contain a classical group the server supports. A multi-group offer
   containing hybrid therefore cannot distinguish "supports hybrid,

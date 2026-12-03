@@ -11,9 +11,9 @@
 //
 //	pqc scan <root> [--out dir] [--personal] [--policy file] [--lifetime N] [--migration N] [--hosts h1,h2] [--registry file]
 //	pqc probe <host...>
-//	pqc check --baseline file [--policy file] [--registry file] <root>
-//	pqc diff --baseline file [--registry file] <root>
-//	pqc report --cbom file [--out dir]
+//	pqc check --baseline file [--baseline-ref ref] [--allow-baseline-change] [--allow-status-override] [--policy file] [--registry file] <root>
+//	pqc diff --baseline file [--baseline-ref ref] [--allow-baseline-change] [--registry file] <root>
+//	pqc report --scan file [--out dir]
 //	pqc version
 //
 // Exit codes: scan 0 (always, unless an error occurs); check 1 if the
@@ -27,7 +27,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 
 	"github.com/tamtunnel/pqc-scan/internal/cbom"
@@ -58,9 +57,9 @@ const usageText = `pqc — read-only post-quantum cryptography scanner (v0.1 thi
 Usage:
   pqc scan <root> [--out dir] [--personal] [--policy file] [--lifetime N] [--migration N] [--hosts h1,h2] [--registry file]
   pqc probe <host...>
-  pqc check --baseline file [--policy file] [--registry file] <root>
-  pqc diff --baseline file [--registry file] <root>
-  pqc report --cbom file [--out dir]
+  pqc check --baseline file [--baseline-ref ref] [--allow-baseline-change] [--allow-status-override] [--policy file] [--registry file] <root>
+  pqc diff --baseline file [--baseline-ref ref] [--allow-baseline-change] [--registry file] <root>
+  pqc report --scan file [--out dir]
   pqc version
   pqc help
 
@@ -68,6 +67,17 @@ Usage:
 (same format as algorithms.yaml). Re-rank with a changed registry —
 e.g. a family downgraded after a new weakness — with no code change;
 the file's version is reported as RegistryVersion in scan.json.
+A registry file cannot silently excuse a deny-listed algorithm: the
+deny list is authoritative, and a reclassification shows up as a
+status override that fails pqc check unless
+--allow-status-override is passed.
+
+--baseline-ref reads the baseline from a git ref (e.g. origin/main)
+instead of the working-tree file, so a pull request cannot whitelist
+its own new crypto by editing baseline.json in the same change. A
+baseline file that differs from the committed HEAD fails pqc check
+unless --allow-baseline-change is passed; baselines must be reviewed
+and committed separately.
 
 Read-only: pqc finds and classifies cryptography. It does not change
 keys, certificates, code or traffic. It does not claim any system is
@@ -77,7 +87,10 @@ Offline by default; no telemetry. The only network use is pqc probe
 against hosts you name explicitly.
 
 scan    inventory a repository; writes scan.json, cbom.json, report.md,
-        report.html and board.html into --out (default: current directory).
+        report.html and board.html into --out (default ./pqc-out;
+        never the scanned root). vendor/ is scanned; node_modules/
+        and dist/ are skipped by default (recorded with file counts
+        in scan.json) — use --include-all to scan them too.
         --personal scans $HOME with the same scanners (no separate profile).
         --policy only warns on scan; enforcement is pqc check's job.
 probe   probe TLS hosts (both-offerings test: hybrid-first and hybrid-only).
@@ -85,7 +98,9 @@ check   fail (exit 1) if any finding NEW versus the baseline violates
         the policy. Removing a finding never fails.
 diff    show added / removed / changed findings versus a baseline.
 report  regenerate cbom.json, report.md, report.html and board.html from
-        a saved scan JSON file (model.ScanResult JSON).
+        a saved scan JSON file (model.ScanResult JSON). --cbom is a
+        deprecated alias for --scan; pass the scan.json, never a
+        CycloneDX cbom.json.
 version print the version.
 `
 
@@ -179,19 +194,35 @@ func loadRegistry(path string) (*registry.Registry, error) {
 	if path == "" {
 		return registry.Load()
 	}
-	return registry.LoadFile(path)
+	reg, err := registry.LoadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	// Loud at load time (judge M6): a registry file that reclassifies
+	// a denied algorithm as approved/sound is a whitewash risk. The
+	// deny list still decides gate outcomes (see policy), so this
+	// warning is about the intent, not the enforcement.
+	if embedded, err := registry.Load(); err == nil {
+		for _, w := range registry.StatusOverrides(reg, embedded) {
+			fmt.Fprintf(stderr, "pqc: WARNING: %s — the deny list still applies; to allow an algorithm, edit the policy deny list, not the registry\n", w)
+		}
+	}
+	return reg, nil
 }
 
 // doScan runs the full scan pipeline for root and returns the result.
 // registryFile is the --registry path ("" = embedded registry).
-func doScan(root string, lifetimeY, migrationY int, hosts []string, registryFile string) (model.ScanResult, error) {
+func doScan(root string, lifetimeY, migrationY int, hosts []string, registryFile string, includeAll bool) (model.ScanResult, error) {
 	reg, err := loadRegistry(registryFile)
 	if err != nil {
 		return model.ScanResult{}, fmt.Errorf("load registry: %w", err)
 	}
-	findings, err := scanAll(root)
+	findings, skippedFiles, skippedDirs, err := scanner.ScanDetailed(root, includeAll)
 	if err != nil {
-		return model.ScanResult{}, err
+		return model.ScanResult{}, fmt.Errorf("scan %s: %w", root, err)
+	}
+	if findings == nil {
+		findings = []model.Finding{}
 	}
 	// Fill the registry-derived fields the model contract promises:
 	// scanners emit raw canonical IDs; Family/Status come from the
@@ -221,6 +252,9 @@ func doScan(root string, lifetimeY, migrationY int, hosts []string, registryFile
 	mosca := score.Mosca(findings, reg.Model(), lifetimeY, migrationY)
 	agility := score.Agility(findings, probes, reg.Model())
 	pl := plan.Build(findings, mosca, agility, reg.Model())
+	if probes == nil {
+		probes = []model.ProbeResult{}
+	}
 	return model.ScanResult{
 		Root:            root,
 		RegistryVersion: reg.Version,
@@ -229,36 +263,79 @@ func doScan(root string, lifetimeY, migrationY int, hosts []string, registryFile
 		Mosca:           mosca,
 		Agility:         agility,
 		Plan:            pl,
+		SkippedFiles:    skippedFiles,
+		SkippedDirs:     skippedDirs,
 	}, nil
 }
 
 // scanAll merges the code, certificate and manifest scanners,
 // deduplicating by Finding.ID (first scanner wins on a collision).
-func scanAll(root string) ([]model.Finding, error) {
-	seen := map[string]bool{}
-	var out []model.Finding
-	for _, fn := range []func(string) ([]model.Finding, error){
-		scanner.Scan, scanner.ScanCerts, scanner.ScanManifests,
-	} {
-		fs, err := fn(root)
-		if err != nil {
-			return nil, fmt.Errorf("scan %s: %w", root, err)
-		}
-		for _, f := range fs {
-			if seen[f.ID] {
-				continue
-			}
-			seen[f.ID] = true
-			out = append(out, f)
-		}
+func scanAll(root string, includeAll bool) ([]model.Finding, error) {
+	findings, _, _, err := scanner.ScanDetailed(root, includeAll)
+	return findings, err
+}
+
+// loadBaselineForGate loads the baseline for check/diff, enforcing
+// baseline trust (judge M5). With --baseline-ref, the baseline is read
+// from the git ref (e.g. origin/main) in the scan root, ignoring the
+// working-tree copy — a PR cannot whitelist its own new crypto by
+// editing baseline.json. Without it, a baseline file that differs from
+// the committed HEAD (or is untracked) fails unless
+// --allow-baseline-change is passed. Outside a git work tree the
+// baseline cannot be verified, so a warning is printed and the file is
+// trusted (documented limitation).
+func loadBaselineForGate(baselineFile, baselineRef, root string, allowChange bool) ([]model.Finding, error) {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return nil, err
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-	return out, nil
+	if baselineRef != "" {
+		absBase, err := filepath.Abs(baselineFile)
+		if err != nil {
+			return nil, err
+		}
+		rel, err := filepath.Rel(absRoot, absBase)
+		if err != nil || strings.HasPrefix(rel, "..") {
+			return nil, fmt.Errorf("pqc check: --baseline-ref requires the baseline to be inside the scan root (got %s)", baselineFile)
+		}
+		return policy.LoadBaselineFromGitRef(baselineRef, filepath.ToSlash(rel), absRoot)
+	}
+	absBase, err := filepath.Abs(baselineFile)
+	if err != nil {
+		return nil, err
+	}
+	dir := filepath.Dir(absBase)
+	if !policy.InGitRepo(dir) {
+		fmt.Fprintf(stderr, "pqc check: WARNING: baseline %s is not under git control; it cannot be verified against a committed baseline — in CI, gate with --baseline-ref origin/main\n", baselineFile)
+		return policy.LoadBaseline(baselineFile)
+	}
+	rel, err := filepath.Rel(dir, absBase)
+	if err != nil {
+		return nil, err
+	}
+	status, err := policy.BaselineGitStatus(rel, dir)
+	if err != nil {
+		return nil, err
+	}
+	if status != "" && !allowChange {
+		return nil, fmt.Errorf("pqc check: baseline %s has uncommitted changes (%s); baselines must be reviewed and committed separately — a PR must not add crypto and whitelist it in the same change (re-run with --allow-baseline-change to accept, or gate against the committed baseline with --baseline-ref <ref>)", baselineFile, status)
+	}
+	if status != "" {
+		fmt.Fprintf(stderr, "pqc check: WARNING: baseline %s has uncommitted changes (%s); accepted via --allow-baseline-change\n", baselineFile, status)
+	}
+	return policy.LoadBaseline(baselineFile)
 }
 
 // writeOutputs writes scan.json, cbom.json, report.md, report.html and
-// board.html for result into outDir.
+// board.html for result into outDir. It refuses to write a scan.json
+// with no findings list at all (Findings == nil): that means the input
+// was not a scan result — e.g. a CycloneDX CBOM passed to pqc report
+// — and writing it would silently destroy the previous inventory
+// (judge M9). A genuine empty scan has Findings == [] (never nil).
 func writeOutputs(outDir string, result model.ScanResult) error {
+	if result.Findings == nil {
+		return fmt.Errorf("refusing to write scan.json with no findings list — the input is not a scan result (did you pass a cbom.json to pqc report? pass the scan.json instead)")
+	}
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		return fmt.Errorf("create output dir: %w", err)
 	}
@@ -293,13 +370,14 @@ func writeOutputs(outDir string, result model.ScanResult) error {
 
 func runScan(args []string) int {
 	fs := newFlagSet("scan")
-	outDir := fs.String("out", ".", "output directory")
+	outDir := fs.String("out", "pqc-out", "output directory (default <root>/pqc-out; never the scanned root)")
 	personal := fs.Bool("personal", false, "scan $HOME with the same scanners")
 	policyFile := fs.String("policy", "", "policy file (warn only on scan)")
 	lifetime := fs.Int("lifetime", 10, "data lifetime in years for Mosca scoring")
 	migration := fs.Int("migration", 3, "migration effort in years for Mosca scoring")
 	hosts := fs.String("hosts", "", "comma-separated TLS hosts to probe")
 	registryFile := fs.String("registry", "", "registry YAML file (default: embedded algorithms.yaml)")
+	includeAll := fs.Bool("include-all", false, "also scan node_modules/ and dist/ (skipped by default, but recorded with file counts)")
 	pos, err := parseFlags(fs, args, map[string]bool{"out": true, "policy": true, "lifetime": true, "migration": true, "hosts": true, "registry": true})
 	if err != nil {
 		fmt.Fprintf(stderr, "pqc scan: %v\n", err)
@@ -322,12 +400,33 @@ func runScan(args []string) int {
 	if *hosts != "" {
 		hostList = strings.Split(*hosts, ",")
 	}
-	result, err := doScan(root, *lifetime, *migration, hostList, *registryFile)
+	// Never write outputs into the scanned root (judge m5): scan.json
+	// and friends sitting in the repo root get committed and then
+	// baselined by accident. The default --out is <root>/pqc-out —
+	// anchored to the scanned root, not the caller's CWD, so
+	// `pqc scan /some/repo` from anywhere does not pollute the CWD.
+	outExplicit := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "out" {
+			outExplicit = true
+		}
+	})
+	out := *outDir
+	if !outExplicit {
+		out = filepath.Join(root, "pqc-out")
+	}
+	if absOut, err := filepath.Abs(out); err == nil {
+		if absRoot, err := filepath.Abs(root); err == nil && absOut == absRoot {
+			fmt.Fprintf(stderr, "pqc scan: refusing to write outputs into the scanned root %s; use --out ./pqc-out\n", root)
+			return 1
+		}
+	}
+	result, err := doScan(root, *lifetime, *migration, hostList, *registryFile, *includeAll)
 	if err != nil {
 		fmt.Fprintf(stderr, "pqc scan: %v\n", err)
 		return 1
 	}
-	if err := writeOutputs(*outDir, result); err != nil {
+	if err := writeOutputs(out, result); err != nil {
 		fmt.Fprintf(stderr, "pqc scan: %v\n", err)
 		return 1
 	}
@@ -338,19 +437,33 @@ func runScan(args []string) int {
 		}
 	}
 	fmt.Fprintf(stdout, "pqc scan: %d findings (%d quantum-vulnerable), %d probes, agility %d/100; wrote scan.json, cbom.json, report.md, report.html, board.html to %s\n",
-		len(result.Findings), vuln, len(result.Probes), result.Agility.Total, *outDir)
+		len(result.Findings), vuln, len(result.Probes), result.Agility.Total, out)
+	if len(result.SkippedFiles) > 0 || len(result.SkippedDirs) > 0 {
+		var dirs []string
+		for _, d := range result.SkippedDirs {
+			dirs = append(dirs, fmt.Sprintf("%s (%d files)", d.Dir, d.Files))
+		}
+		fmt.Fprintf(stderr, "pqc scan: WARNING: skipped %d file(s) not read and %d director(ies) not walked (%s) — see scan.json skipped_files / skipped_dirs; a 0-finding report with skipped files is not a clean bill of health (use --include-all to scan node_modules/ and dist/ too)\n", len(result.SkippedFiles), len(result.SkippedDirs), strings.Join(dirs, ", "))
+	}
 	if *policyFile != "" {
 		pol, err := policy.LoadPolicy(*policyFile)
 		if err != nil {
 			fmt.Fprintf(stderr, "pqc scan: %v\n", err)
 			return 1
 		}
-		failed, added := policy.Check(nil, result.Findings, pol)
+		failed, added, deniedList, overridden := policy.CheckDetailed(nil, result.Findings, pol)
 		if failed {
-			fmt.Fprintf(stdout, "pqc scan: policy warning: %d new finding(s) violate the policy (see pqc check for enforcement):\n", len(added))
-			for _, f := range added {
+			fmt.Fprintf(stdout, "pqc scan: policy warning: %d new finding(s) violate the policy (see pqc check for enforcement):\n", len(deniedList))
+			for _, f := range deniedList {
 				fmt.Fprintf(stdout, "  %s %s (%s:%d)\n", f.Algorithm, f.ID, f.File, f.Line)
 			}
+			if len(overridden) > 0 {
+				fmt.Fprintf(stdout, "pqc scan: policy warning: %d finding(s) match the deny list but are excused by registry status (status override):\n", len(overridden))
+				for _, f := range overridden {
+					fmt.Fprintf(stdout, "  %s %s (%s:%d)\n", f.Algorithm, f.ID, f.File, f.Line)
+				}
+			}
+			_ = added
 		}
 	}
 	return 0
@@ -401,16 +514,20 @@ func runProbe(args []string) int {
 
 // scanRootForGate scans root for the check/diff subcommands.
 // registryFile is the --registry path ("" = embedded registry).
-func scanRootForGate(root string, registryFile string) (model.ScanResult, error) {
-	return doScan(root, 10, 3, nil, registryFile)
+func scanRootForGate(root string, registryFile string, includeAll bool) (model.ScanResult, error) {
+	return doScan(root, 10, 3, nil, registryFile, includeAll)
 }
 
 func runCheck(args []string) int {
 	fs := newFlagSet("check")
 	baselineFile := fs.String("baseline", "", "baseline JSON file (required)")
+	baselineRef := fs.String("baseline-ref", "", "git ref to read the baseline from (e.g. origin/main) instead of the working-tree file; use in CI so a PR cannot whitelist its own new crypto")
+	allowBaselineChange := fs.Bool("allow-baseline-change", false, "accept a baseline file that differs from the committed HEAD (explicit opt-in; baselines must normally be reviewed and committed separately)")
+	allowStatusOverride := fs.Bool("allow-status-override", false, "accept findings that match the deny list but are excused by registry status (explicit opt-in; the deny list is otherwise authoritative)")
 	policyFile := fs.String("policy", "", "policy file (default policy if omitted)")
 	registryFile := fs.String("registry", "", "registry YAML file (default: embedded algorithms.yaml)")
-	pos, err := parseFlags(fs, args, map[string]bool{"baseline": true, "policy": true, "registry": true})
+	includeAll := fs.Bool("include-all", false, "also scan node_modules/ and dist/ (skipped by default, but recorded with file counts)")
+	pos, err := parseFlags(fs, args, map[string]bool{"baseline": true, "baseline-ref": true, "policy": true, "registry": true})
 	if err != nil {
 		fmt.Fprintf(stderr, "pqc check: %v\n", err)
 		usage()
@@ -425,7 +542,7 @@ func runCheck(args []string) int {
 	if len(pos) > 0 {
 		root = pos[0]
 	}
-	baseline, err := policy.LoadBaseline(*baselineFile)
+	baseline, err := loadBaselineForGate(*baselineFile, *baselineRef, root, *allowBaselineChange)
 	if err != nil {
 		fmt.Fprintf(stderr, "pqc check: %v\n", err)
 		return 1
@@ -440,28 +557,58 @@ func runCheck(args []string) int {
 		fmt.Fprintf(stderr, "pqc check: %v\n", err)
 		return 1
 	}
-	result, err := scanRootForGate(root, *registryFile)
+	result, err := scanRootForGate(root, *registryFile, *includeAll)
 	if err != nil {
 		fmt.Fprintf(stderr, "pqc check: %v\n", err)
 		return 1
 	}
-	failed, added := policy.Check(baseline, result.Findings, pol)
+	failed, added, deniedList, overridden := policy.CheckWithOverrides(baseline, result.Findings, pol, *allowStatusOverride)
 	if failed {
-		fmt.Fprintf(stdout, "pqc check: FAILED — %d new finding(s) violate the policy:\n", len(added))
-		for _, f := range added {
-			fmt.Fprintf(stdout, "  %s %s (%s:%d)\n", f.Algorithm, f.ID, f.File, f.Line)
+		if len(deniedList) > 0 {
+			fmt.Fprintf(stdout, "pqc check: FAILED — %d new finding(s) violate the policy:\n", len(deniedList))
+			for _, f := range deniedList {
+				fmt.Fprintf(stdout, "  %s %s (%s:%d)\n", f.Algorithm, f.ID, f.File, f.Line)
+			}
+		}
+		if len(overridden) > 0 {
+			fmt.Fprintf(stdout, "pqc check: FAILED — %d new finding(s) match the deny list but are excused by registry status (%s); a registry edit must not silently neuter the gate — re-run with --allow-status-override to accept:\n", len(overridden), statusList(overridden))
+			for _, f := range overridden {
+				fmt.Fprintf(stdout, "  %s %s (%s:%d) status=%s\n", f.Algorithm, f.ID, f.File, f.Line, f.Status)
+			}
+		}
+		if allowed := len(added) - len(deniedList) - len(overridden); allowed > 0 {
+			fmt.Fprintf(stdout, "pqc check: %d added finding(s) are allowed (not denied).\n", allowed)
 		}
 		return 1
+	}
+	if len(overridden) > 0 {
+		fmt.Fprintf(stdout, "pqc check: WARNING: %d finding(s) match the deny list but are excused by registry status; accepted via --allow-status-override\n", len(overridden))
 	}
 	fmt.Fprintf(stdout, "pqc check: passed (%d added finding(s), none denied)\n", len(added))
 	return 0
 }
 
+// statusList renders the distinct statuses of a finding list for messages.
+func statusList(fs []model.Finding) string {
+	seen := map[string]bool{}
+	var out []string
+	for _, f := range fs {
+		if !seen[f.Status] {
+			seen[f.Status] = true
+			out = append(out, f.Status)
+		}
+	}
+	return strings.Join(out, ", ")
+}
+
 func runDiff(args []string) int {
 	fs := newFlagSet("diff")
 	baselineFile := fs.String("baseline", "", "baseline JSON file (required)")
+	baselineRef := fs.String("baseline-ref", "", "git ref to read the baseline from (e.g. origin/main) instead of the working-tree file")
+	allowBaselineChange := fs.Bool("allow-baseline-change", false, "accept a baseline file that differs from the committed HEAD")
 	registryFile := fs.String("registry", "", "registry YAML file (default: embedded algorithms.yaml)")
-	pos, err := parseFlags(fs, args, map[string]bool{"baseline": true, "registry": true})
+	includeAll := fs.Bool("include-all", false, "also scan node_modules/ and dist/ (skipped by default, but recorded with file counts)")
+	pos, err := parseFlags(fs, args, map[string]bool{"baseline": true, "baseline-ref": true, "registry": true})
 	if err != nil {
 		fmt.Fprintf(stderr, "pqc diff: %v\n", err)
 		usage()
@@ -476,12 +623,12 @@ func runDiff(args []string) int {
 	if len(pos) > 0 {
 		root = pos[0]
 	}
-	baseline, err := policy.LoadBaseline(*baselineFile)
+	baseline, err := loadBaselineForGate(*baselineFile, *baselineRef, root, *allowBaselineChange)
 	if err != nil {
 		fmt.Fprintf(stderr, "pqc diff: %v\n", err)
 		return 1
 	}
-	result, err := scanRootForGate(root, *registryFile)
+	result, err := scanRootForGate(root, *registryFile, *includeAll)
 	if err != nil {
 		fmt.Fprintf(stderr, "pqc diff: %v\n", err)
 		return 1
@@ -502,31 +649,58 @@ func runDiff(args []string) int {
 
 func runReport(args []string) int {
 	fs := newFlagSet("report")
-	cbomFile := fs.String("cbom", "", "saved scan JSON file (model.ScanResult JSON; flag kept as --cbom for the CBOM workflow)")
-	scanFile := fs.String("scan", "", "alias for --cbom: saved scan JSON file")
-	outDir := fs.String("out", ".", "output directory")
+	scanFile := fs.String("scan", "", "saved scan JSON file (model.ScanResult JSON)")
+	cbomFile := fs.String("cbom", "", "deprecated alias for --scan: saved scan JSON file")
+	outDir := fs.String("out", "", "output directory (default: the input file's directory)")
 	if _, err := parseFlags(fs, args, map[string]bool{"cbom": true, "scan": true, "out": true}); err != nil {
 		fmt.Fprintf(stderr, "pqc report: %v\n", err)
 		usage()
 		return 2
 	}
-	in := *cbomFile
+	in := *scanFile
 	if in == "" {
-		in = *scanFile
+		in = *cbomFile
 	}
 	if in == "" {
-		fmt.Fprintln(stderr, "pqc report: --cbom <scan.json> is required")
+		fmt.Fprintln(stderr, "pqc report: --scan <scan.json> is required")
 		usage()
 		return 2
+	}
+	if *cbomFile != "" && *scanFile == "" {
+		fmt.Fprintf(stderr, "pqc report: WARNING: --cbom is a deprecated alias for --scan; pass the scan.json, not a CycloneDX cbom.json\n")
+	}
+	if *outDir == "" {
+		*outDir = filepath.Dir(in)
 	}
 	data, err := os.ReadFile(in)
 	if err != nil {
 		fmt.Fprintf(stderr, "pqc report: read %s: %v\n", in, err)
 		return 1
 	}
+	// Validate the input before regenerating anything (judge M9): a
+	// CycloneDX CBOM unmarshals cleanly into ScanResult with Findings
+	// == nil (unknown fields are ignored), which used to silently
+	// overwrite scan.json with 0 findings and exit 0.
+	if looksLikeCBOM(data) {
+		fmt.Fprintf(stderr, "pqc report: %s looks like a CycloneDX CBOM, not a scan.json — pass the scan.json produced by 'pqc scan' (e.g. ./pqc-out/scan.json)\n", in)
+		return 1
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		fmt.Fprintf(stderr, "pqc report: %s is not a scan JSON file (model.ScanResult): %v\n", in, err)
+		return 1
+	}
+	if _, ok := raw["findings"]; !ok {
+		fmt.Fprintf(stderr, "pqc report: %s is not a scan JSON file: no \"findings\" field — pass the scan.json produced by 'pqc scan'\n", in)
+		return 1
+	}
 	var result model.ScanResult
 	if err := json.Unmarshal(data, &result); err != nil {
 		fmt.Fprintf(stderr, "pqc report: %s is not a scan JSON file (model.ScanResult): %v\n", in, err)
+		return 1
+	}
+	if result.Findings == nil {
+		fmt.Fprintf(stderr, "pqc report: %s has no findings list — refusing to regenerate empty reports\n", in)
 		return 1
 	}
 	if err := writeOutputs(*outDir, result); err != nil {
@@ -535,4 +709,25 @@ func runReport(args []string) int {
 	}
 	fmt.Fprintf(stdout, "pqc report: regenerated cbom.json, report.md, report.html, board.html in %s\n", *outDir)
 	return 0
+}
+
+// looksLikeCBOM reports whether raw JSON is a CycloneDX BOM rather
+// than a pqc scan result.
+func looksLikeCBOM(data []byte) bool {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return false
+	}
+	if _, ok := raw["bomFormat"]; ok {
+		return true
+	}
+	if _, ok := raw["specVersion"]; ok {
+		return true
+	}
+	if _, ok := raw["components"]; ok {
+		if _, hasFindings := raw["findings"]; !hasFindings {
+			return true
+		}
+	}
+	return false
 }

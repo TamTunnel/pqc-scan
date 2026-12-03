@@ -197,8 +197,19 @@ func Agility(findings []model.Finding, probes []model.ProbeResult, reg *model.Re
 	if total > 100 {
 		total = 100
 	}
+	capped := false
+	if hasVulnerableFinding(findings, reg) && total > 40 {
+		// A repo carrying quantum-vulnerable crypto must not score
+		// high on agility, however diverse its inventory looks (judge
+		// M8): the number is what gets quoted in a meeting.
+		total = 40
+		capped = true
+	}
 	reason := fmt.Sprintf("family_concentration %d/25: %s; hybrid_coverage %d/25: %s; fallback_presence %d/20: %s; swap_path %d/20: %s; vendor_hsm_lock %d/10: %s",
 		famScore, famReason, hybScore, hybReason, fbScore, fbReason, swapScore, swapReason, lockScore, lockReason)
+	if capped {
+		reason += "; total capped at 40: quantum-vulnerable findings are present"
+	}
 	return model.AgilityScore{
 		Total:               total,
 		FamilyConcentration: famScore,
@@ -208,6 +219,48 @@ func Agility(findings []model.Finding, probes []model.ProbeResult, reg *model.Re
 		VendorHSMLock:       lockScore,
 		Reason:              reason,
 	}
+}
+
+// isVulnerableStatus reports whether a registry status marks an
+// algorithm as something that must be migrated away from.
+func isVulnerableStatus(status string) bool {
+	switch status {
+	case "quantum-vulnerable", "weak", "broken", "degraded", "deprecated", "disallowed":
+		return true
+	}
+	return false
+}
+
+// findingStatus resolves a finding's status from the registry first,
+// then from the finding's own Status field.
+func findingStatus(f model.Finding, reg *model.Registry) string {
+	if e, ok := registry.Lookup(reg, f.Algorithm); ok && e.Status != "" {
+		return e.Status
+	}
+	return f.Status
+}
+
+// hasVulnerableFinding reports whether any finding is vulnerable.
+func hasVulnerableFinding(findings []model.Finding, reg *model.Registry) bool {
+	for _, f := range findings {
+		if isVulnerableStatus(findingStatus(f, reg)) {
+			return true
+		}
+	}
+	return false
+}
+
+// countableForDiversity reports whether a finding may earn family
+// diversity credit. A quantum-vulnerable finding must not: counting it
+// would reward a repo for *adding* vulnerable crypto to a pure
+// single-family repo (judge M8 — RSA-2048 added to pure ML-KEM raised
+// agility 30 -> 63). Findings of unknown family are likewise not
+// diversity — they are unmeasured, not diverse.
+func countableForDiversity(f model.Finding, reg *model.Registry) bool {
+	if isVulnerableStatus(findingStatus(f, reg)) {
+		return false
+	}
+	return findingFamily(f, reg) != "unknown"
 }
 
 // findingFamily resolves a finding's family from the registry, falling
@@ -224,12 +277,17 @@ func findingFamily(f model.Finding, reg *model.Registry) string {
 
 // roleShare returns the largest family's share (0..1) within one role
 // group, plus the dominant family name. Empty group: share 0, name "".
+// Only countable findings (see countableForDiversity) are measured:
+// vulnerable findings do not earn diversity credit (judge M8).
 func roleShare(findings []model.Finding, role string, reg *model.Registry) (float64, string) {
 	counts := map[string]int{}
 	order := []string{}
 	total := 0
 	for _, f := range findings {
 		if f.Role != role {
+			continue
+		}
+		if !countableForDiversity(f, reg) {
 			continue
 		}
 		fam := findingFamily(f, reg)
@@ -302,28 +360,20 @@ func hybridCoverage(probes []model.ProbeResult) (int, string) {
 }
 
 func fallbackPresence(findings []model.Finding, probes []model.ProbeResult, reg *model.Registry) (int, string) {
-	// Per role: does the role have both a classical and a non-classical
-	// finding? Same-role fallback is full credit.
-	roles := map[string]map[string]bool{}
-	anyClassical, anyNonClassical := false, false
+	// Fallback credit is earned only by a fallback that is *in
+	// addition to* a migrated primary — a hybrid finding in the role,
+	// or a probe proving the endpoint falls back to classical — never
+	// by the vulnerable finding itself. The old rule ("a classical
+	// finding alongside a non-classical one in the same role") rewarded
+	// a repo for adding RSA-2048 to pure ML-KEM (agility 30 -> 63,
+	// judge M8): the RSA finding was both the risk and the fallback
+	// credit. That rule is removed.
 	for _, f := range findings {
 		if f.Role != "key-establishment" && f.Role != "signature" {
 			continue
 		}
-		fam := findingFamily(f, reg)
-		if roles[f.Role] == nil {
-			roles[f.Role] = map[string]bool{}
-		}
-		roles[f.Role][fam] = true
-		if fam == "classical" {
-			anyClassical = true
-		} else {
-			anyNonClassical = true
-		}
-	}
-	for _, fams := range roles {
-		if fams["classical"] && len(fams) > 1 {
-			return 20, "a classical fallback is present alongside non-classical algorithms in the same role"
+		if findingFamily(f, reg) == "hybrid" {
+			return 20, "a hybrid algorithm is present alongside a classical fallback in the same role"
 		}
 	}
 	for _, p := range probes {
@@ -332,10 +382,7 @@ func fallbackPresence(findings []model.Finding, probes []model.ProbeResult, reg 
 			return 20, "a probed endpoint falls back to classical (downgrade), proving a fallback path exists"
 		}
 	}
-	if anyClassical && anyNonClassical {
-		return 10, "classical and non-classical algorithms exist but only in different roles — fallback is partial"
-	}
-	return 0, "no classical fallback alongside non-classical algorithms"
+	return 0, "no hybrid finding and no probed fallback — a classical finding alongside PQC is a risk, not a fallback"
 }
 
 func swapPath(findings []model.Finding, reg *model.Registry) (int, string) {

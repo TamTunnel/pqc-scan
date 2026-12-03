@@ -1,0 +1,793 @@
+{
+  "root": ".",
+  "registry_version": "2.0.1",
+  "findings": [
+    {
+      "id": "code|CSPRNG|internal/cbom/cbom.go|18",
+      "source": "code",
+      "algorithm": "CSPRNG",
+      "role": "random",
+      "file": "internal/cbom/cbom.go",
+      "line": 18,
+      "library": "crypto/rand",
+      "call_site": "rand.Read",
+      "confidence": 0.9,
+      "evidence": "line 18: import crypto/rand (import only); line 191: rand.Read",
+      "is_test": false,
+      "family": "random",
+      "status": "sound"
+    },
+    {
+      "id": "code|X25519|internal/probe/probe.go|222",
+      "source": "code",
+      "algorithm": "X25519",
+      "role": "key-establishment",
+      "file": "internal/probe/probe.go",
+      "line": 222,
+      "library": "crypto/tls",
+      "call_site": "tls.X25519",
+      "confidence": 0.9,
+      "evidence": "line 222: tls.X25519",
+      "is_test": false,
+      "family": "classical",
+      "status": "quantum-vulnerable"
+    },
+    {
+      "id": "code|X25519MLKEM768|internal/probe/probe.go|156",
+      "source": "code",
+      "algorithm": "X25519MLKEM768",
+      "role": "key-establishment",
+      "file": "internal/probe/probe.go",
+      "line": 156,
+      "library": "crypto/tls",
+      "call_site": "tls.X25519MLKEM768",
+      "confidence": 0.9,
+      "evidence": "line 156: tls.X25519MLKEM768; line 220: tls.X25519MLKEM768",
+      "is_test": false,
+      "family": "hybrid",
+      "status": "approved"
+    },
+    {
+      "id": "code|ECDH|internal/probe/probe_test.go|6",
+      "source": "code",
+      "algorithm": "ECDH",
+      "role": "key-establishment",
+      "file": "internal/probe/probe_test.go",
+      "line": 6,
+      "library": "crypto/elliptic",
+      "call_site": "tls.CurveP256",
+      "curve": "P-256",
+      "confidence": 0.6,
+      "evidence": "line 6: import crypto/elliptic (import only); line 341: tls.CurveP256; line 341: tls.CurveP384; line 349: tls.CurveP256; line 350: tls.CurveP256; line 351: tls.CurveP384; line 352: tls.CurveP384; line 492: tls.CurveP256; line 492: tls.CurveP384; line 498: tls.CurveP256",
+      "is_test": true,
+      "family": "classical",
+      "status": "quantum-vulnerable"
+    },
+    {
+      "id": "code|ECDSA-P256|internal/probe/probe_test.go|5",
+      "source": "code",
+      "algorithm": "ECDSA-P256",
+      "role": "signature",
+      "file": "internal/probe/probe_test.go",
+      "line": 5,
+      "library": "crypto/ecdsa",
+      "call_site": "ecdsa.PrivateKey",
+      "confidence": 0.6,
+      "evidence": "line 5: import crypto/ecdsa (import only); line 27: ecdsa.PrivateKey; line 38: ecdsa.GenerateKey; line 255: ecdsa.GenerateKey",
+      "is_test": true,
+      "family": "classical",
+      "status": "quantum-vulnerable"
+    },
+    {
+      "id": "code|X25519|internal/probe/probe_test.go|170",
+      "source": "code",
+      "algorithm": "X25519",
+      "role": "key-establishment",
+      "file": "internal/probe/probe_test.go",
+      "line": 170,
+      "library": "crypto/tls",
+      "call_site": "tls.X25519",
+      "confidence": 0.9,
+      "evidence": "line 170: tls.X25519; line 219: tls.X25519; line 220: tls.X25519; line 221: tls.X25519; line 223: tls.X25519; line 224: tls.X25519; line 225: tls.X25519; line 314: tls.X25519; line 315: tls.X25519; line 341: tls.X25519; line 347: tls.X25519; line 348: tls.X25519; +2 more lines",
+      "is_test": true,
+      "family": "classical",
+      "status": "quantum-vulnerable"
+    },
+    {
+      "id": "code|X25519MLKEM768|internal/probe/probe_test.go|170",
+      "source": "code",
+      "algorithm": "X25519MLKEM768",
+      "role": "key-establishment",
+      "file": "internal/probe/probe_test.go",
+      "line": 170,
+      "library": "crypto/tls",
+      "call_site": "tls.X25519MLKEM768",
+      "confidence": 0.9,
+      "evidence": "line 170: tls.X25519MLKEM768; line 218: tls.X25519MLKEM768; line 219: tls.X25519MLKEM768; line 222: tls.X25519MLKEM768; line 226: tls.X25519MLKEM768; line 312: tls.X25519MLKEM768; line 313: tls.X25519MLKEM768; line 366: tls.X25519MLKEM768; line 492: tls.X25519MLKEM768",
+      "is_test": true,
+      "family": "hybrid",
+      "status": "approved"
+    },
+    {
+      "id": "code|ECDSA-P256|internal/scanner/cert.go|5",
+      "source": "code",
+      "algorithm": "ECDSA-P256",
+      "role": "signature",
+      "file": "internal/scanner/cert.go",
+      "line": 5,
+      "library": "crypto/ecdsa",
+      "call_site": "x509.ECDSAWithSHA1",
+      "confidence": 0.9,
+      "evidence": "line 5: import crypto/ecdsa (import only); line 139: x509.ECDSAWithSHA1; line 158: x509.ECDSAWithSHA1; line 158: x509.ECDSAWithSHA256; line 172: ecdsa.PublicKey; line 194: ecdsa.PublicKey; line 448: ecdsa.PrivateKey",
+      "is_test": false,
+      "family": "classical",
+      "status": "quantum-vulnerable"
+    },
+    {
+      "id": "code|ECDSA-P384|internal/scanner/cert.go|160",
+      "source": "code",
+      "algorithm": "ECDSA-P384",
+      "role": "signature",
+      "file": "internal/scanner/cert.go",
+      "line": 160,
+      "library": "crypto/x509",
+      "call_site": "x509.ECDSAWithSHA384",
+      "confidence": 0.9,
+      "evidence": "line 160: x509.ECDSAWithSHA384",
+      "is_test": false,
+      "family": "classical",
+      "status": "quantum-vulnerable"
+    },
+    {
+      "id": "code|ECDSA-P521|internal/scanner/cert.go|162",
+      "source": "code",
+      "algorithm": "ECDSA-P521",
+      "role": "signature",
+      "file": "internal/scanner/cert.go",
+      "line": 162,
+      "library": "crypto/x509",
+      "call_site": "x509.ECDSAWithSHA512",
+      "confidence": 0.9,
+      "evidence": "line 162: x509.ECDSAWithSHA512",
+      "is_test": false,
+      "family": "classical",
+      "status": "quantum-vulnerable"
+    },
+    {
+      "id": "code|Ed25519|internal/scanner/cert.go|6",
+      "source": "code",
+      "algorithm": "Ed25519",
+      "role": "signature",
+      "file": "internal/scanner/cert.go",
+      "line": 6,
+      "library": "crypto/ed25519",
+      "call_site": "x509.PureEd25519",
+      "confidence": 0.9,
+      "evidence": "line 6: import crypto/ed25519 (import only); line 164: x509.PureEd25519; line 204: ed25519.PublicKey; line 458: ed25519.PrivateKey",
+      "is_test": false,
+      "family": "classical",
+      "status": "quantum-vulnerable"
+    },
+    {
+      "id": "code|MD5|internal/scanner/cert.go|136",
+      "source": "code",
+      "algorithm": "MD5",
+      "role": "hash",
+      "file": "internal/scanner/cert.go",
+      "line": 136,
+      "library": "crypto/x509",
+      "call_site": "x509.MD5WithRSA",
+      "confidence": 0.9,
+      "evidence": "line 136: x509.MD5WithRSA; line 150: x509.MD5WithRSA",
+      "is_test": false,
+      "family": "hash",
+      "status": "broken"
+    },
+    {
+      "id": "code|RSA-2048|internal/scanner/cert.go|7",
+      "source": "code",
+      "algorithm": "RSA-2048",
+      "role": "key-establishment",
+      "file": "internal/scanner/cert.go",
+      "line": 7,
+      "library": "crypto/rsa",
+      "call_site": "rsa.PublicKey",
+      "confidence": 0.6,
+      "evidence": "line 7: import crypto/rsa (import only); line 151: rsa.PublicKey; line 189: rsa.PublicKey; line 443: rsa.PrivateKey",
+      "is_test": false,
+      "family": "classical",
+      "status": "quantum-vulnerable"
+    },
+    {
+      "id": "code|RSA-2048|internal/scanner/cert.go|136",
+      "source": "code",
+      "algorithm": "RSA-2048",
+      "role": "signature",
+      "file": "internal/scanner/cert.go",
+      "line": 136,
+      "library": "crypto/x509",
+      "call_site": "x509.MD5WithRSA",
+      "confidence": 0.6,
+      "evidence": "line 136: x509.MD5WithRSA; line 139: x509.SHA1WithRSA; line 148: x509.SHA256WithRSA; line 148: x509.SHA384WithRSA; line 148: x509.SHA512WithRSA; line 149: x509.SHA256WithRSAPSS; line 149: x509.SHA384WithRSAPSS; line 149: x509.SHA512WithRSAPSS; line 150: x509.SHA1WithRSA; line 150: x509.MD5WithRSA",
+      "is_test": false,
+      "family": "classical",
+      "status": "quantum-vulnerable"
+    },
+    {
+      "id": "code|SHA-1|internal/scanner/cert.go|139",
+      "source": "code",
+      "algorithm": "SHA-1",
+      "role": "hash",
+      "file": "internal/scanner/cert.go",
+      "line": 139,
+      "library": "crypto/x509",
+      "call_site": "x509.SHA1WithRSA",
+      "confidence": 0.9,
+      "evidence": "line 139: x509.SHA1WithRSA; line 139: x509.ECDSAWithSHA1; line 150: x509.SHA1WithRSA; line 158: x509.ECDSAWithSHA1",
+      "is_test": false,
+      "family": "hash",
+      "status": "weak"
+    },
+    {
+      "id": "code|SHA-256|internal/scanner/cert.go|8",
+      "source": "code",
+      "algorithm": "SHA-256",
+      "role": "hash",
+      "file": "internal/scanner/cert.go",
+      "line": 8,
+      "library": "crypto/sha256",
+      "call_site": "sha256.Sum256",
+      "confidence": 0.9,
+      "evidence": "line 8: import crypto/sha256 (import only); line 55: sha256.Sum256; line 98: sha256.Sum256; line 361: sha256.Sum256; line 409: sha256.Sum256; line 423: sha256.Sum256",
+      "is_test": false,
+      "family": "hash",
+      "status": "sound"
+    },
+    {
+      "id": "code|ECDSA-P256|internal/scanner/cert_test.go|5",
+      "source": "code",
+      "algorithm": "ECDSA-P256",
+      "role": "signature",
+      "file": "internal/scanner/cert_test.go",
+      "line": 5,
+      "library": "crypto/ecdsa",
+      "call_site": "ecdsa.GenerateKey",
+      "confidence": 0.6,
+      "evidence": "line 5: import crypto/ecdsa (import only); line 98: ecdsa.GenerateKey; line 178: ecdsa.GenerateKey",
+      "is_test": true,
+      "family": "classical",
+      "status": "quantum-vulnerable"
+    },
+    {
+      "id": "code|ECDSA-P384|internal/scanner/cert_test.go|102",
+      "source": "code",
+      "algorithm": "ECDSA-P384",
+      "role": "signature",
+      "file": "internal/scanner/cert_test.go",
+      "line": 102,
+      "library": "crypto/x509",
+      "call_site": "x509.ECDSAWithSHA384",
+      "confidence": 0.9,
+      "evidence": "line 102: x509.ECDSAWithSHA384",
+      "is_test": true,
+      "family": "classical",
+      "status": "quantum-vulnerable"
+    },
+    {
+      "id": "code|Ed25519|internal/scanner/cert_test.go|6",
+      "source": "code",
+      "algorithm": "Ed25519",
+      "role": "signature",
+      "file": "internal/scanner/cert_test.go",
+      "line": 6,
+      "library": "crypto/ed25519",
+      "call_site": "ed25519.GenerateKey",
+      "confidence": 0.9,
+      "evidence": "line 6: import crypto/ed25519 (import only); line 112: ed25519.GenerateKey; line 116: x509.PureEd25519",
+      "is_test": true,
+      "family": "classical",
+      "status": "quantum-vulnerable"
+    },
+    {
+      "id": "code|RSA-2048|internal/scanner/cert_test.go|9",
+      "source": "code",
+      "algorithm": "RSA-2048",
+      "role": "key-establishment",
+      "file": "internal/scanner/cert_test.go",
+      "line": 9,
+      "library": "crypto/rsa",
+      "call_site": "rsa.GenerateKey",
+      "key_size_bits": 2048,
+      "confidence": 0.9,
+      "evidence": "line 9: import crypto/rsa (import only); line 69: rsa.GenerateKey; line 135: rsa.GenerateKey; line 147: rsa.GenerateKey; line 205: rsa.GenerateKey; line 209: rsa.GenerateKey; line 263: rsa.PrivateKey; line 300: rsa.GenerateKey; line 335: rsa.GenerateKey",
+      "is_test": true,
+      "family": "classical",
+      "status": "quantum-vulnerable"
+    },
+    {
+      "id": "code|RSA-2048|internal/scanner/cert_test.go|73",
+      "source": "code",
+      "algorithm": "RSA-2048",
+      "role": "signature",
+      "file": "internal/scanner/cert_test.go",
+      "line": 73,
+      "library": "crypto/x509",
+      "call_site": "x509.SHA256WithRSA",
+      "confidence": 0.6,
+      "evidence": "line 73: x509.SHA256WithRSA; line 126: x509.SHA256WithRSA; line 139: x509.SHA1WithRSA; line 213: x509.SHA256WithRSA; line 216: x509.SHA256WithRSA",
+      "is_test": true,
+      "family": "classical",
+      "status": "quantum-vulnerable"
+    },
+    {
+      "id": "code|RSA-3072|internal/scanner/cert_test.go|122",
+      "source": "code",
+      "algorithm": "RSA-3072",
+      "role": "key-establishment",
+      "file": "internal/scanner/cert_test.go",
+      "line": 122,
+      "library": "crypto/rsa",
+      "call_site": "rsa.GenerateKey",
+      "key_size_bits": 3072,
+      "confidence": 0.9,
+      "evidence": "line 122: rsa.GenerateKey; line 319: rsa.GenerateKey",
+      "is_test": true,
+      "family": "classical",
+      "status": "quantum-vulnerable"
+    },
+    {
+      "id": "code|SHA-1|internal/scanner/cert_test.go|139",
+      "source": "code",
+      "algorithm": "SHA-1",
+      "role": "hash",
+      "file": "internal/scanner/cert_test.go",
+      "line": 139,
+      "library": "crypto/x509",
+      "call_site": "x509.SHA1WithRSA",
+      "confidence": 0.9,
+      "evidence": "line 139: x509.SHA1WithRSA",
+      "is_test": true,
+      "family": "hash",
+      "status": "weak"
+    }
+  ],
+  "probes": [],
+  "mosca": [
+    {
+      "finding_id": "code|CSPRNG|internal/cbom/cbom.go|18",
+      "risk": "low",
+      "data_lifetime_years": 10,
+      "migration_years": 3,
+      "deadline": "2030",
+      "reason": "CSPRNG has registry status \"sound\" — no quantum-vulnerable exposure"
+    },
+    {
+      "finding_id": "code|X25519|internal/probe/probe.go|222",
+      "risk": "high",
+      "data_lifetime_years": 10,
+      "migration_years": 3,
+      "deadline": "2035",
+      "reason": "data lifetime 10y + migration 3y: data must stay safe until 2039, past the 2035 disallowance deadline (IR 8547)"
+    },
+    {
+      "finding_id": "code|X25519MLKEM768|internal/probe/probe.go|156",
+      "risk": "low",
+      "data_lifetime_years": 10,
+      "migration_years": 3,
+      "deadline": "2030",
+      "reason": "X25519MLKEM768 has registry status \"approved\" — no quantum-vulnerable exposure"
+    },
+    {
+      "finding_id": "code|ECDH|internal/probe/probe_test.go|6",
+      "risk": "high",
+      "data_lifetime_years": 10,
+      "migration_years": 3,
+      "deadline": "2035",
+      "reason": "data lifetime 10y + migration 3y: data must stay safe until 2039, past the 2035 disallowance deadline (IR 8547)"
+    },
+    {
+      "finding_id": "code|ECDSA-P256|internal/probe/probe_test.go|5",
+      "risk": "high",
+      "data_lifetime_years": 10,
+      "migration_years": 3,
+      "deadline": "2035",
+      "reason": "data lifetime 10y + migration 3y: data must stay safe until 2039, past the 2035 disallowance deadline (IR 8547)"
+    },
+    {
+      "finding_id": "code|X25519|internal/probe/probe_test.go|170",
+      "risk": "high",
+      "data_lifetime_years": 10,
+      "migration_years": 3,
+      "deadline": "2035",
+      "reason": "data lifetime 10y + migration 3y: data must stay safe until 2039, past the 2035 disallowance deadline (IR 8547)"
+    },
+    {
+      "finding_id": "code|X25519MLKEM768|internal/probe/probe_test.go|170",
+      "risk": "low",
+      "data_lifetime_years": 10,
+      "migration_years": 3,
+      "deadline": "2030",
+      "reason": "X25519MLKEM768 has registry status \"approved\" — no quantum-vulnerable exposure"
+    },
+    {
+      "finding_id": "code|ECDSA-P256|internal/scanner/cert.go|5",
+      "risk": "high",
+      "data_lifetime_years": 10,
+      "migration_years": 3,
+      "deadline": "2035",
+      "reason": "data lifetime 10y + migration 3y: data must stay safe until 2039, past the 2035 disallowance deadline (IR 8547)"
+    },
+    {
+      "finding_id": "code|ECDSA-P384|internal/scanner/cert.go|160",
+      "risk": "high",
+      "data_lifetime_years": 10,
+      "migration_years": 3,
+      "deadline": "2035",
+      "reason": "data lifetime 10y + migration 3y: data must stay safe until 2039, past the 2035 disallowance deadline (IR 8547)"
+    },
+    {
+      "finding_id": "code|ECDSA-P521|internal/scanner/cert.go|162",
+      "risk": "high",
+      "data_lifetime_years": 10,
+      "migration_years": 3,
+      "deadline": "2035",
+      "reason": "data lifetime 10y + migration 3y: data must stay safe until 2039, past the 2035 disallowance deadline (IR 8547)"
+    },
+    {
+      "finding_id": "code|Ed25519|internal/scanner/cert.go|6",
+      "risk": "high",
+      "data_lifetime_years": 10,
+      "migration_years": 3,
+      "deadline": "2035",
+      "reason": "data lifetime 10y + migration 3y: data must stay safe until 2039, past the 2035 disallowance deadline (IR 8547)"
+    },
+    {
+      "finding_id": "code|MD5|internal/scanner/cert.go|136",
+      "risk": "high",
+      "data_lifetime_years": 10,
+      "migration_years": 3,
+      "deadline": "2030",
+      "reason": "MD5 is classically broken — migrate now regardless of the quantum timeline"
+    },
+    {
+      "finding_id": "code|RSA-2048|internal/scanner/cert.go|7",
+      "risk": "high",
+      "data_lifetime_years": 10,
+      "migration_years": 3,
+      "deadline": "2035",
+      "reason": "data lifetime 10y + migration 3y: data must stay safe until 2039, past the 2035 disallowance deadline (IR 8547)"
+    },
+    {
+      "finding_id": "code|RSA-2048|internal/scanner/cert.go|136",
+      "risk": "high",
+      "data_lifetime_years": 10,
+      "migration_years": 3,
+      "deadline": "2035",
+      "reason": "data lifetime 10y + migration 3y: data must stay safe until 2039, past the 2035 disallowance deadline (IR 8547)"
+    },
+    {
+      "finding_id": "code|SHA-1|internal/scanner/cert.go|139",
+      "risk": "medium",
+      "data_lifetime_years": 10,
+      "migration_years": 3,
+      "deadline": "2030",
+      "reason": "SHA-1 is classically weak — migrate now; the quantum timeline is not the binding constraint"
+    },
+    {
+      "finding_id": "code|SHA-256|internal/scanner/cert.go|8",
+      "risk": "low",
+      "data_lifetime_years": 10,
+      "migration_years": 3,
+      "deadline": "2030",
+      "reason": "SHA-256 has registry status \"sound\" — no quantum-vulnerable exposure"
+    },
+    {
+      "finding_id": "code|ECDSA-P256|internal/scanner/cert_test.go|5",
+      "risk": "high",
+      "data_lifetime_years": 10,
+      "migration_years": 3,
+      "deadline": "2035",
+      "reason": "data lifetime 10y + migration 3y: data must stay safe until 2039, past the 2035 disallowance deadline (IR 8547)"
+    },
+    {
+      "finding_id": "code|ECDSA-P384|internal/scanner/cert_test.go|102",
+      "risk": "high",
+      "data_lifetime_years": 10,
+      "migration_years": 3,
+      "deadline": "2035",
+      "reason": "data lifetime 10y + migration 3y: data must stay safe until 2039, past the 2035 disallowance deadline (IR 8547)"
+    },
+    {
+      "finding_id": "code|Ed25519|internal/scanner/cert_test.go|6",
+      "risk": "high",
+      "data_lifetime_years": 10,
+      "migration_years": 3,
+      "deadline": "2035",
+      "reason": "data lifetime 10y + migration 3y: data must stay safe until 2039, past the 2035 disallowance deadline (IR 8547)"
+    },
+    {
+      "finding_id": "code|RSA-2048|internal/scanner/cert_test.go|9",
+      "risk": "high",
+      "data_lifetime_years": 10,
+      "migration_years": 3,
+      "deadline": "2035",
+      "reason": "data lifetime 10y + migration 3y: data must stay safe until 2039, past the 2035 disallowance deadline (IR 8547)"
+    },
+    {
+      "finding_id": "code|RSA-2048|internal/scanner/cert_test.go|73",
+      "risk": "high",
+      "data_lifetime_years": 10,
+      "migration_years": 3,
+      "deadline": "2035",
+      "reason": "data lifetime 10y + migration 3y: data must stay safe until 2039, past the 2035 disallowance deadline (IR 8547)"
+    },
+    {
+      "finding_id": "code|RSA-3072|internal/scanner/cert_test.go|122",
+      "risk": "high",
+      "data_lifetime_years": 10,
+      "migration_years": 3,
+      "deadline": "2035",
+      "reason": "data lifetime 10y + migration 3y: data must stay safe until 2039, past the 2035 disallowance deadline (IR 8547)"
+    },
+    {
+      "finding_id": "code|SHA-1|internal/scanner/cert_test.go|139",
+      "risk": "medium",
+      "data_lifetime_years": 10,
+      "migration_years": 3,
+      "deadline": "2030",
+      "reason": "SHA-1 is classically weak — migrate now; the quantum timeline is not the binding constraint"
+    }
+  ],
+  "agility": {
+    "total": 40,
+    "family_concentration": 0,
+    "hybrid_coverage": 0,
+    "fallback_presence": 20,
+    "swap_path": 20,
+    "vendor_hsm_lock": 10,
+    "reason": "family_concentration 0/25: KEX 100% on one family (hybrid); hybrid_coverage 0/25: no probe data — hybrid coverage unknown; fallback_presence 20/20: a hybrid algorithm is present alongside a classical fallback in the same role; swap_path 20/20: swap cost across 23 finding(s): 1 code, 22 config; vendor_hsm_lock 10/10: no vendor/HSM-locked findings; total capped at 40: quantum-vulnerable findings are present"
+  },
+  "plan": {
+    "waves": [
+      {
+        "number": 1,
+        "title": "KEX hybrid first",
+        "entries": [
+          {
+            "finding_id": "code|X25519|internal/probe/probe.go|222",
+            "action": "migrate KEX to X25519MLKEM768 (hybrid)",
+            "config_change": "enable X25519MLKEM768 for TLS key exchange; keep the classical fallback enabled",
+            "probe_command": "pqc scan internal/probe/probe.go",
+            "rollback": "remove X25519MLKEM768 from the offered groups (e.g. GODEBUG=tlsmlkem=0 for Go services); re-probe to confirm the classical fallback",
+            "time_to_swap": "minutes",
+            "note": "mosca risk high"
+          },
+          {
+            "finding_id": "code|ECDH|internal/probe/probe_test.go|6",
+            "action": "migrate KEX to X25519MLKEM768 (hybrid)",
+            "config_change": "enable X25519MLKEM768 for TLS key exchange; keep the classical fallback enabled",
+            "probe_command": "pqc scan internal/probe/probe_test.go",
+            "rollback": "remove X25519MLKEM768 from the offered groups (e.g. GODEBUG=tlsmlkem=0 for Go services); re-probe to confirm the classical fallback",
+            "time_to_swap": "minutes",
+            "note": "mosca risk high"
+          },
+          {
+            "finding_id": "code|X25519|internal/probe/probe_test.go|170",
+            "action": "migrate KEX to X25519MLKEM768 (hybrid)",
+            "config_change": "enable X25519MLKEM768 for TLS key exchange; keep the classical fallback enabled",
+            "probe_command": "pqc scan internal/probe/probe_test.go",
+            "rollback": "remove X25519MLKEM768 from the offered groups (e.g. GODEBUG=tlsmlkem=0 for Go services); re-probe to confirm the classical fallback",
+            "time_to_swap": "minutes",
+            "note": "mosca risk high"
+          },
+          {
+            "finding_id": "code|RSA-2048|internal/scanner/cert.go|7",
+            "action": "migrate KEX to X25519MLKEM768 (hybrid)",
+            "config_change": "enable X25519MLKEM768 for TLS key exchange; keep the classical fallback enabled",
+            "probe_command": "pqc scan internal/scanner/cert.go",
+            "rollback": "remove X25519MLKEM768 from the offered groups (e.g. GODEBUG=tlsmlkem=0 for Go services); re-probe to confirm the classical fallback",
+            "time_to_swap": "minutes",
+            "note": "mosca risk high"
+          },
+          {
+            "finding_id": "code|RSA-2048|internal/scanner/cert_test.go|9",
+            "action": "migrate KEX to X25519MLKEM768 (hybrid)",
+            "config_change": "enable X25519MLKEM768 for TLS key exchange; keep the classical fallback enabled",
+            "probe_command": "pqc scan internal/scanner/cert_test.go",
+            "rollback": "remove X25519MLKEM768 from the offered groups (e.g. GODEBUG=tlsmlkem=0 for Go services); re-probe to confirm the classical fallback",
+            "time_to_swap": "minutes",
+            "note": "mosca risk high"
+          },
+          {
+            "finding_id": "code|RSA-3072|internal/scanner/cert_test.go|122",
+            "action": "migrate KEX to X25519MLKEM768 (hybrid)",
+            "config_change": "enable X25519MLKEM768 for TLS key exchange; keep the classical fallback enabled",
+            "probe_command": "pqc scan internal/scanner/cert_test.go",
+            "rollback": "remove X25519MLKEM768 from the offered groups (e.g. GODEBUG=tlsmlkem=0 for Go services); re-probe to confirm the classical fallback",
+            "time_to_swap": "minutes",
+            "note": "mosca risk high"
+          }
+        ]
+      },
+      {
+        "number": 2,
+        "title": "Signatures composite/dual second",
+        "entries": [
+          {
+            "finding_id": "code|ECDSA-P256|internal/probe/probe_test.go|5",
+            "action": "migrate signatures to ML-DSA-65",
+            "config_change": "issue/accept ML-DSA-65 signatures; verify relying parties accept them before cutover",
+            "probe_command": "pqc scan internal/probe/probe_test.go",
+            "rollback": "retain classical signatures until the new signatures verify in production; re-issue classically if verification fails",
+            "time_to_swap": "minutes",
+            "note": "mosca risk high"
+          },
+          {
+            "finding_id": "code|ECDSA-P256|internal/scanner/cert.go|5",
+            "action": "migrate signatures to ML-DSA-65",
+            "config_change": "issue/accept ML-DSA-65 signatures; verify relying parties accept them before cutover",
+            "probe_command": "pqc scan internal/scanner/cert.go",
+            "rollback": "retain classical signatures until the new signatures verify in production; re-issue classically if verification fails",
+            "time_to_swap": "minutes",
+            "note": "mosca risk high"
+          },
+          {
+            "finding_id": "code|ECDSA-P384|internal/scanner/cert.go|160",
+            "action": "migrate signatures to ML-DSA-87",
+            "config_change": "issue/accept ML-DSA-87 signatures; verify relying parties accept them before cutover",
+            "probe_command": "pqc scan internal/scanner/cert.go",
+            "rollback": "retain classical signatures until the new signatures verify in production; re-issue classically if verification fails",
+            "time_to_swap": "minutes",
+            "note": "mosca risk high"
+          },
+          {
+            "finding_id": "code|ECDSA-P521|internal/scanner/cert.go|162",
+            "action": "migrate signatures to ML-DSA-87",
+            "config_change": "issue/accept ML-DSA-87 signatures; verify relying parties accept them before cutover",
+            "probe_command": "pqc scan internal/scanner/cert.go",
+            "rollback": "retain classical signatures until the new signatures verify in production; re-issue classically if verification fails",
+            "time_to_swap": "minutes",
+            "note": "mosca risk high"
+          },
+          {
+            "finding_id": "code|Ed25519|internal/scanner/cert.go|6",
+            "action": "migrate signatures to ML-DSA-65",
+            "config_change": "issue/accept ML-DSA-65 signatures; verify relying parties accept them before cutover",
+            "probe_command": "pqc scan internal/scanner/cert.go",
+            "rollback": "retain classical signatures until the new signatures verify in production; re-issue classically if verification fails",
+            "time_to_swap": "minutes",
+            "note": "mosca risk high"
+          },
+          {
+            "finding_id": "code|RSA-2048|internal/scanner/cert.go|136",
+            "action": "migrate signatures to X25519MLKEM768",
+            "config_change": "issue/accept X25519MLKEM768 signatures; verify relying parties accept them before cutover",
+            "probe_command": "pqc scan internal/scanner/cert.go",
+            "rollback": "retain classical signatures until the new signatures verify in production; re-issue classically if verification fails",
+            "time_to_swap": "minutes",
+            "note": "no role-matched replacement in registry — verify before use; mosca risk high"
+          },
+          {
+            "finding_id": "code|ECDSA-P256|internal/scanner/cert_test.go|5",
+            "action": "migrate signatures to ML-DSA-65",
+            "config_change": "issue/accept ML-DSA-65 signatures; verify relying parties accept them before cutover",
+            "probe_command": "pqc scan internal/scanner/cert_test.go",
+            "rollback": "retain classical signatures until the new signatures verify in production; re-issue classically if verification fails",
+            "time_to_swap": "minutes",
+            "note": "mosca risk high"
+          },
+          {
+            "finding_id": "code|ECDSA-P384|internal/scanner/cert_test.go|102",
+            "action": "migrate signatures to ML-DSA-87",
+            "config_change": "issue/accept ML-DSA-87 signatures; verify relying parties accept them before cutover",
+            "probe_command": "pqc scan internal/scanner/cert_test.go",
+            "rollback": "retain classical signatures until the new signatures verify in production; re-issue classically if verification fails",
+            "time_to_swap": "minutes",
+            "note": "mosca risk high"
+          },
+          {
+            "finding_id": "code|Ed25519|internal/scanner/cert_test.go|6",
+            "action": "migrate signatures to ML-DSA-65",
+            "config_change": "issue/accept ML-DSA-65 signatures; verify relying parties accept them before cutover",
+            "probe_command": "pqc scan internal/scanner/cert_test.go",
+            "rollback": "retain classical signatures until the new signatures verify in production; re-issue classically if verification fails",
+            "time_to_swap": "minutes",
+            "note": "mosca risk high"
+          },
+          {
+            "finding_id": "code|RSA-2048|internal/scanner/cert_test.go|73",
+            "action": "migrate signatures to X25519MLKEM768",
+            "config_change": "issue/accept X25519MLKEM768 signatures; verify relying parties accept them before cutover",
+            "probe_command": "pqc scan internal/scanner/cert_test.go",
+            "rollback": "retain classical signatures until the new signatures verify in production; re-issue classically if verification fails",
+            "time_to_swap": "minutes",
+            "note": "no role-matched replacement in registry — verify before use; mosca risk high"
+          }
+        ]
+      },
+      {
+        "number": 3,
+        "title": "Diversification third",
+        "entries": [
+          {
+            "finding_id": "code|X25519|internal/probe/probe.go|222",
+            "action": "add HQC-256 as a watched second-family backup for key-establishment (diversification)",
+            "config_change": "record HQC-256 as a backup in the crypto inventory; enable in lab/canary only — not the default",
+            "probe_command": "pqc scan internal/probe/probe.go",
+            "rollback": "remove HQC-256 from the backup list; no production change to roll back",
+            "time_to_swap": "minutes",
+            "note": "agility 40/100; single-family concentrated: true; backup family code-based differs from the primary path"
+          },
+          {
+            "finding_id": "code|ECDSA-P256|internal/probe/probe_test.go|5",
+            "action": "add SLH-DSA as a watched second-family backup for signature (diversification)",
+            "config_change": "record SLH-DSA as a backup in the crypto inventory; enable in lab/canary only — not the default",
+            "probe_command": "pqc scan internal/probe/probe_test.go",
+            "rollback": "remove SLH-DSA from the backup list; no production change to roll back",
+            "time_to_swap": "minutes",
+            "note": "agility 40/100; single-family concentrated: true; backup family hash-based differs from the primary path"
+          }
+        ]
+      },
+      {
+        "number": 4,
+        "title": "Code/firmware signing last",
+        "entries": [
+          {
+            "finding_id": "code|ECDSA-P256|internal/probe/probe_test.go|5",
+            "action": "audit code/firmware signing uses of ECDSA-P256; schedule re-signing once the registry carries a stateful hash-based signing entry",
+            "config_change": "add a code-signing inventory step to CI; retain existing signatures until re-signing is scheduled",
+            "probe_command": "pqc scan internal/probe/probe_test.go",
+            "rollback": "retain previous signatures; re-signing is additive until cutover",
+            "time_to_swap": "weeks+",
+            "note": "v1 does not issue signatures or re-sign firmware — audit only"
+          },
+          {
+            "finding_id": "code|ECDSA-P384|internal/scanner/cert.go|160",
+            "action": "audit code/firmware signing uses of ECDSA-P384; schedule re-signing once the registry carries a stateful hash-based signing entry",
+            "config_change": "add a code-signing inventory step to CI; retain existing signatures until re-signing is scheduled",
+            "probe_command": "pqc scan internal/scanner/cert.go",
+            "rollback": "retain previous signatures; re-signing is additive until cutover",
+            "time_to_swap": "weeks+",
+            "note": "v1 does not issue signatures or re-sign firmware — audit only"
+          },
+          {
+            "finding_id": "code|ECDSA-P521|internal/scanner/cert.go|162",
+            "action": "audit code/firmware signing uses of ECDSA-P521; schedule re-signing once the registry carries a stateful hash-based signing entry",
+            "config_change": "add a code-signing inventory step to CI; retain existing signatures until re-signing is scheduled",
+            "probe_command": "pqc scan internal/scanner/cert.go",
+            "rollback": "retain previous signatures; re-signing is additive until cutover",
+            "time_to_swap": "weeks+",
+            "note": "v1 does not issue signatures or re-sign firmware — audit only"
+          },
+          {
+            "finding_id": "code|Ed25519|internal/scanner/cert.go|6",
+            "action": "audit code/firmware signing uses of Ed25519; schedule re-signing once the registry carries a stateful hash-based signing entry",
+            "config_change": "add a code-signing inventory step to CI; retain existing signatures until re-signing is scheduled",
+            "probe_command": "pqc scan internal/scanner/cert.go",
+            "rollback": "retain previous signatures; re-signing is additive until cutover",
+            "time_to_swap": "weeks+",
+            "note": "v1 does not issue signatures or re-sign firmware — audit only"
+          },
+          {
+            "finding_id": "code|RSA-2048|internal/scanner/cert.go|136",
+            "action": "audit code/firmware signing uses of RSA-2048; schedule re-signing once the registry carries a stateful hash-based signing entry",
+            "config_change": "add a code-signing inventory step to CI; retain existing signatures until re-signing is scheduled",
+            "probe_command": "pqc scan internal/scanner/cert.go",
+            "rollback": "retain previous signatures; re-signing is additive until cutover",
+            "time_to_swap": "weeks+",
+            "note": "v1 does not issue signatures or re-sign firmware — audit only"
+          }
+        ]
+      }
+    ],
+    "single_family_concentrated": true,
+    "registry_version": "2.0.1"
+  },
+  "skipped_dirs": [
+    {
+      "dir": ".git",
+      "files": 85
+    }
+  ]
+}

@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -9,14 +10,14 @@ func TestLoadRealRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load() failed: %v", err)
 	}
-	if reg.Version != "2.0.0" {
-		t.Fatalf("Version = %q, want %q", reg.Version, "2.0.0")
+	if reg.Version != "2.0.1" {
+		t.Fatalf("Version = %q, want %q", reg.Version, "2.0.1")
 	}
 	if reg.Model() == nil {
 		t.Fatal("Model() returned nil")
 	}
-	if len(reg.Algorithms) != 36 {
-		t.Fatalf("len(Algorithms) = %d, want 36", len(reg.Algorithms))
+	if len(reg.Algorithms) != 43 {
+		t.Fatalf("len(Algorithms) = %d, want 38", len(reg.Algorithms))
 	}
 }
 
@@ -86,6 +87,11 @@ algorithms:
     disallowed_after: "2035-12-31"
     replacement_candidates:
       - {id: OTHER-ALG, family: hybrid, note: "hybrid"}
+  - id: OTHER-ALG
+    family: hybrid
+    status: approved
+    confidence: high
+    role: [key-establishment]
 `))
 	if err != nil {
 		t.Fatalf("LoadFromBytes(minimal) failed: %v", err)
@@ -146,5 +152,81 @@ func TestLoadFromBytesCommentsAndQuotes(t *testing.T) {
 	}
 	if _, err := LoadFromBytes([]byte("version: \"1.0.0\"\nalgorithms:\n  - id: X\n    family: classical\n    status: approved\n    standard: |\n      FIPS 203\n")); err == nil {
 		t.Error("block scalar accepted, want error")
+	}
+}
+
+// Judge M7: a replacement candidate that does not exist in the
+// registry is a hard load error — a typo must never become a plan step.
+func TestLoadFromBytesBogusCandidate(t *testing.T) {
+	_, err := LoadFromBytes([]byte(`version: "1.0.0"
+algorithms:
+  - id: RSA-2048
+    family: classical
+    status: quantum-vulnerable
+    replacement_candidates:
+      - {id: BOGUS-999, family: hybrid, note: "typo"}
+`))
+	if err == nil {
+		t.Fatal("LoadFromBytes with a BOGUS-999 candidate succeeded, want a hard error")
+	}
+}
+
+// Judge M7: a candidate whose declared family disagrees with the
+// registry entry's family is also a hard error.
+func TestLoadFromBytesCandidateFamilyMismatch(t *testing.T) {
+	_, err := LoadFromBytes([]byte(`version: "1.0.0"
+algorithms:
+  - id: RSA-2048
+    family: classical
+    status: quantum-vulnerable
+    replacement_candidates:
+      - {id: ML-KEM-768, family: hybrid, note: "wrong family"}
+  - id: ML-KEM-768
+    family: structured-lattice
+    status: approved
+`))
+	if err == nil {
+		t.Fatal("LoadFromBytes with a family-mismatched candidate succeeded, want a hard error")
+	}
+}
+
+// Judge M6: a custom registry that demotes an embedded
+// quantum-vulnerable algorithm to approved is reported, so the CLI
+// can warn loudly instead of silently neutering the gate.
+func TestStatusOverrides(t *testing.T) {
+	embedded, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	custom, err := LoadFromBytes([]byte(`version: "custom-1"
+algorithms:
+  - id: RSA-2048
+    family: classical
+    status: approved
+    replacement_candidates:
+      - {id: X25519MLKEM768, family: hybrid, note: "hybrid"}
+  - id: X25519MLKEM768
+    family: hybrid
+    status: approved
+  - id: ML-KEM-768
+    family: structured-lattice
+    status: approved
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	over := StatusOverrides(custom, embedded)
+	// StatusOverrides returns human-readable warnings, not bare ids.
+	found := false
+	for _, w := range over {
+		if strings.Contains(w, "RSA-2048") {
+			found = true
+		}
+		if strings.Contains(w, "ML-KEM-768") {
+			t.Fatalf("StatusOverrides = %v, must not list ML-KEM-768 (approved in both)", over)
+		}
+	}
+	if !found {
+		t.Fatalf("StatusOverrides = %v, want RSA-2048 listed", over)
 	}
 }

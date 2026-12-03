@@ -49,8 +49,8 @@ func TestBuildBasic(t *testing.T) {
 	reg := testRegistry(t)
 	p := buildPlan(t, testFindings(), reg)
 
-	if p.RegistryVersion != "2.0.0" {
-		t.Errorf("RegistryVersion = %q, want 2.0.0", p.RegistryVersion)
+	if p.RegistryVersion != "2.0.1" {
+		t.Errorf("RegistryVersion = %q, want 2.0.1", p.RegistryVersion)
 	}
 	if len(p.Waves) != 4 {
 		t.Fatalf("len(Waves) = %d, want 4: %+v", len(p.Waves), p.Waves)
@@ -297,10 +297,39 @@ func TestBuildEmptyFindings(t *testing.T) {
 	if len(p.Waves) != 0 {
 		t.Errorf("len(Waves) = %d, want 0 for empty findings", len(p.Waves))
 	}
-	if p.RegistryVersion != "2.0.0" {
-		t.Errorf("RegistryVersion = %q, want 2.0.0", p.RegistryVersion)
+	if p.RegistryVersion != "2.0.1" {
+		t.Errorf("RegistryVersion = %q, want 2.0.1", p.RegistryVersion)
 	}
 	if p.SingleFamilyFlag {
 		t.Error("SingleFamilyFlag = true for empty findings, want false")
+	}
+}
+
+// Judge M7 (defense in depth): even if a registry with a bogus
+// candidate somehow reaches the planner (load-time validation is the
+// first line), the candidate must never appear in a wave or runbook.
+func TestBuildBogusCandidateNeverPlanned(t *testing.T) {
+	reg := &model.Registry{
+		Version: "2.0.1",
+		Algorithms: []model.AlgorithmEntry{
+			{ID: "RSA-2048", Family: "classical", Status: "quantum-vulnerable", Confidence: "high", Role: []string{"key-establishment"}, SwapCost: "config",
+				ReplacementCandidates: []model.ReplacementCandidate{
+					{ID: "BOGUS-999", Family: "hybrid", Note: "typo"},
+					{ID: "X25519MLKEM768", Family: "hybrid", Note: "hybrid"},
+				}},
+			{ID: "X25519MLKEM768", Family: "hybrid", Status: "approved", Confidence: "high", Role: []string{"key-establishment"}, SwapCost: "config"},
+			{ID: "ML-KEM-768", Family: "structured-lattice", Status: "approved", Confidence: "high", Role: []string{"key-establishment"}, SwapCost: "config"},
+		},
+	}
+	findings := []model.Finding{{ID: "f1", Algorithm: "RSA-2048", Role: "key-establishment", File: "tls.go"}}
+	p := buildPlan(t, findings, reg)
+	for _, w := range p.Waves {
+		for _, e := range w.Entries {
+			for _, field := range []string{e.Action, e.ConfigChange, e.ProbeCommand, e.Rollback} {
+				if strings.Contains(field, "BOGUS-999") {
+					t.Fatalf("wave %d entry mentions BOGUS-999: %+v", w.Number, e)
+				}
+			}
+		}
 	}
 }

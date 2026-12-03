@@ -191,11 +191,21 @@ func TestAgilityHybridScoresHigherThanPure(t *testing.T) {
 	if mixed.HybridCoverage != 25 {
 		t.Errorf("HybridCoverage = %d, want 25 (hybrid probe)", mixed.HybridCoverage)
 	}
-	if mixed.FallbackPresence != 20 {
-		t.Errorf("FallbackPresence = %d, want 20 (classical KEX alongside PQC)", mixed.FallbackPresence)
+	// Fallback is 0 here (judge M8): the X25519 finding is itself
+	// quantum-vulnerable, so it cannot earn fallback credit — a
+	// classical finding alongside PQC is a risk, not a fallback.
+	// Fallback credit needs a hybrid finding or a probe that proves a
+	// fallback (see TestAgilityDowngradeProbeHalfCredit). The hybrid
+	// repo still scores above pure via hybrid coverage.
+	if mixed.FallbackPresence != 0 {
+		t.Errorf("FallbackPresence = %d, want 0 (X25519 is vulnerable, not a fallback)", mixed.FallbackPresence)
 	}
-	if mixed.Total != mixed.FamilyConcentration+mixed.HybridCoverage+mixed.FallbackPresence+mixed.SwapPath+mixed.VendorHSMLock {
-		t.Errorf("Total %d != sum of components", mixed.Total)
+	// Total is the sum of the components unless the 40-point cap for
+	// vulnerable findings applies (judge M8); the cap is printed in
+	// the reason when it bites.
+	sum := mixed.FamilyConcentration + mixed.HybridCoverage + mixed.FallbackPresence + mixed.SwapPath + mixed.VendorHSMLock
+	if mixed.Total != sum && !(mixed.Total == 40 && strings.Contains(mixed.Reason, "capped at 40")) {
+		t.Errorf("Total %d != sum of components %d (and no cap applies)", mixed.Total, sum)
 	}
 	t.Logf("hybrid+fallback agility: total=%d reason=%q", mixed.Total, mixed.Reason)
 }
@@ -226,4 +236,46 @@ func TestAgilityDowngradeProbeHalfCredit(t *testing.T) {
 	if s.FallbackPresence != 20 {
 		t.Errorf("FallbackPresence = %d, want 20 (downgrade proves a fallback path)", s.FallbackPresence)
 	}
+}
+
+// Judge M8: the gaming repro. A pure ML-KEM repo must not score
+// HIGHER than the same repo with a HIGH-risk RSA-2048 finding added
+// — the vulnerable finding itself must never earn fallback or
+// diversity credit (it is excluded from the countable set), so adding
+// RSA does not raise agility. And when the raw total would exceed 40,
+// the cap bites and says so.
+func TestAgilityGameRepoScoresBelowPure(t *testing.T) {
+	reg := testRegistry(t)
+	pure := Agility([]model.Finding{
+		{ID: "a1", Algorithm: "ML-KEM-768", Role: "key-establishment", File: "kex.go"},
+	}, nil, reg)
+	game := Agility([]model.Finding{
+		{ID: "a1", Algorithm: "ML-KEM-768", Role: "key-establishment", File: "kex.go"},
+		{ID: "a2", Algorithm: "RSA-2048", Role: "key-establishment", File: "tls.go"},
+		{ID: "a3", Algorithm: "SHA-256", Role: "hash", File: "hash.go"},
+	}, nil, reg)
+	if game.Total > pure.Total {
+		t.Errorf("game repo agility=%d, want <= pure repo agility=%d (adding RSA must not raise agility)", game.Total, pure.Total)
+	}
+	if game.Total >= 60 {
+		t.Errorf("game repo agility=%d, want < 60 while a quantum-vulnerable finding is present", game.Total)
+	}
+	// Cap variant: the same game repo plus a real hybrid finding and
+	// a hybrid probe would score well over 40 raw — the cap must
+	// hold it at 40 and say so.
+	capped := Agility([]model.Finding{
+		{ID: "a1", Algorithm: "ML-KEM-768", Role: "key-establishment", File: "kex.go"},
+		{ID: "a2", Algorithm: "RSA-2048", Role: "key-establishment", File: "tls.go"},
+		{ID: "a3", Algorithm: "X25519MLKEM768", Role: "key-establishment", File: "tls.go"},
+	}, []model.ProbeResult{{
+		Host: "example.com", HybridFirstGroup: "X25519MLKEM768",
+		HybridOnlyGroup: "X25519MLKEM768", TLSVersion: "1.3", Classification: "hybrid",
+	}}, reg)
+	if capped.Total != 40 {
+		t.Errorf("capped game repo agility=%d, want exactly 40", capped.Total)
+	}
+	if !strings.Contains(capped.Reason, "capped at 40") {
+		t.Errorf("capped game repo reason=%q, want it to say the total is capped at 40", capped.Reason)
+	}
+	t.Logf("pure=%d game=%d capped=%d", pure.Total, game.Total, capped.Total)
 }

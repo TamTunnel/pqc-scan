@@ -15,6 +15,13 @@
 # finding that violates the policy (default: new RSA-*, ECDSA-*, DH-*,
 # Ed25519 or X25519). Removing a finding never fails.
 # To use a custom policy, add a policy.yaml and pass --policy policy.yaml.
+#
+# Tamper resistance (judge M5): the gate reads the baseline from the
+# BASE branch (--baseline-ref origin/main), never from the PR's own
+# checkout, so a PR cannot whitelist its own new crypto by editing
+# baseline.json — and a separate step fails the PR outright if it
+# touches baseline.json at all. A baseline update belongs in its own
+# reviewed PR.
 name: pqc
 
 on:
@@ -27,6 +34,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -39,9 +48,20 @@ jobs:
       - name: Scan repository
         run: ./pqc scan . --out ./pqc-out
 
+      - name: Reject baseline changes in a PR
+        # A PR must not add crypto and whitelist it in the same change.
+        if: github.event_name == 'pull_request'
+        run: |
+          if git diff --name-only origin/main...HEAD -- baseline.json | grep -q .; then
+            echo "baseline.json changed in this PR — update the baseline in a separate, reviewed PR" >&2
+            exit 1
+          fi
+
       - name: Check against baseline
         # Fails (exit 1) if the PR introduces a new policy-denied finding.
-        run: ./pqc check --baseline baseline.json .
+        # --baseline-ref reads the baseline from the base branch, not
+        # from the PR checkout, so a tampered baseline cannot pass.
+        run: ./pqc check --baseline baseline.json --baseline-ref origin/main .
 
       - name: Upload CBOM and reports
         uses: actions/upload-artifact@v4

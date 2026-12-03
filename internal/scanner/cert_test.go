@@ -226,3 +226,128 @@ func TestCertChainOneFindingPerAlgo(t *testing.T) {
 		t.Fatalf("Evidence must note the chain: %q", chainFs[0].Evidence)
 	}
 }
+
+// --- OpenSSH private keys (judge M3) ---
+
+// sshString / sshMpint encode the SSH wire format the test keys are
+// built from. No real key material is committed: keys are generated
+// fresh per test run.
+func sshString(b []byte) []byte {
+	out := make([]byte, 4+len(b))
+	out[0] = byte(len(b) >> 24)
+	out[1] = byte(len(b) >> 16)
+	out[2] = byte(len(b) >> 8)
+	out[3] = byte(len(b))
+	copy(out[4:], b)
+	return out
+}
+
+func sshMpint(n *big.Int) []byte {
+	b := n.Bytes()
+	if len(b) > 0 && b[0]&0x80 != 0 {
+		b = append([]byte{0}, b...)
+	}
+	return sshString(b)
+}
+
+func sshU32(v uint32) []byte {
+	return []byte{byte(v >> 24), byte(v >> 16), byte(v >> 8), byte(v)}
+}
+
+// writeOpenSSHKey builds a minimal but well-formed OpenSSH private
+// key file (openssh-key-v1) for key and writes it to dir/rel.
+// cipher "none" writes a real parseable private section; any other
+// cipher writes an opaque private section, which is exactly what a
+// passphrase-protected key looks like to this scanner — the public
+// blob is never encrypted, so the algorithm is still known.
+func writeOpenSSHKey(t *testing.T, dir, rel string, key *rsa.PrivateKey, cipher string) {
+	t.Helper()
+	e := big.NewInt(int64(key.PublicKey.E))
+	pub := append(append(sshString([]byte("ssh-rsa")), sshMpint(e)...), sshMpint(key.PublicKey.N)...)
+	var priv []byte
+	if cipher == "none" {
+		priv = append(priv, sshU32(0x01020304)...)
+		priv = append(priv, sshU32(0x01020304)...)
+		priv = append(priv, sshString([]byte("ssh-rsa"))...)
+		priv = append(priv, sshMpint(key.PublicKey.N)...)
+		priv = append(priv, sshMpint(e)...)
+		priv = append(priv, sshMpint(key.D)...)
+		priv = append(priv, sshMpint(key.Precomputed.Qinv)...)
+		priv = append(priv, sshMpint(key.Primes[0])...)
+		priv = append(priv, sshMpint(key.Primes[1])...)
+		priv = append(priv, sshString([]byte(""))...)
+		for pad := byte(1); len(priv)%8 != 0; pad++ {
+			priv = append(priv, pad)
+		}
+	} else {
+		priv = []byte("opaque-encrypted-private-section")
+	}
+	var der []byte
+	der = append(der, []byte("openssh-key-v1\x00")...)
+	der = append(der, sshString([]byte(cipher))...)
+	der = append(der, sshString([]byte("none"))...)
+	der = append(der, sshString([]byte(""))...)
+	der = append(der, sshU32(1)...)
+	der = append(der, sshString(pub)...)
+	der = append(der, sshString(priv)...)
+	writeSeed(t, dir, rel, string(pem.EncodeToMemory(&pem.Block{Type: "OPENSSH PRIVATE KEY", Bytes: der})))
+}
+
+// Judge M3: an OpenSSH RSA key (what ssh-keygen writes by default
+// since 2014) is parsed to its real algorithm, not UNKNOWN-ssh-key.
+func TestOpenSSHKeyRSA(t *testing.T) {
+	dir := t.TempDir()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeOpenSSHKey(t, dir, "id_rsa", key, "none")
+	fs := scanCerts(t, dir)
+	f := mustCertAlgo(t, fs, "RSA-2048", "id_rsa")
+	if f.KeySize != 2048 {
+		t.Fatalf("RSA-2048 KeySize = %d, want 2048", f.KeySize)
+	}
+	if strings.Contains(strings.Join([]string{f.Evidence}, " "), "PRIVATE KEY-----") {
+		t.Fatalf("evidence must be fingerprint-only, got %q", f.Evidence)
+	}
+}
+
+// Judge M3: an encrypted OpenSSH key still yields its algorithm from
+// the (never-encrypted) public-key blob.
+func TestOpenSSHKeyEncrypted(t *testing.T) {
+	dir := t.TempDir()
+	key, err := rsa.GenerateKey(rand.Reader, 3072)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeOpenSSHKey(t, dir, "id_rsa", key, "aes256-ctr")
+	fs := scanCerts(t, dir)
+	f := mustCertAlgo(t, fs, "RSA-3072", "id_rsa")
+	if !strings.Contains(f.Evidence, "encrypted") {
+		t.Fatalf("evidence = %q, want it to note the key is encrypted", f.Evidence)
+	}
+}
+
+// Judge M3: an extensionless id_rsa in a personal scan is found — the
+// personal scan's headline target is ~/.ssh/id_rsa.
+func TestOpenSSHKeyExtensionless(t *testing.T) {
+	dir := t.TempDir()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeOpenSSHKey(t, dir, ".ssh/id_rsa", key, "none")
+	fs, _, _, err := ScanDetailed(dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, f := range fs {
+		if f.Algorithm == "RSA-2048" && f.File == ".ssh/id_rsa" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("want RSA-2048 finding for .ssh/id_rsa, got %+v", fs)
+	}
+}

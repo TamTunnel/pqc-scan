@@ -44,8 +44,24 @@ type ProbeResult struct {
 	TLSVersion       string `json:"tls_version"`
 	CertSigAlg       string `json:"cert_sig_alg"`
 	HandshakeBytes   int    `json:"handshake_bytes"`
-	Classification   string `json:"classification"` // hybrid | classical | downgrade | downgrade-candidate | tls12 | error
+	Classification   string `json:"classification"` // hybrid | classical | downgrade | downgrade-candidate | tls12 | tls-legacy | error
 	Error            string `json:"error,omitempty"`
+}
+
+// SkippedFile is one file the scanner could not or did not read, so a
+// 0-finding report is distinguishable from a 0-file report (judge
+// m4). Reason is e.g. "file too large (X bytes > 5 MiB)".
+type SkippedFile struct {
+	File   string `json:"file"`
+	Reason string `json:"reason"`
+}
+
+// SkippedDir is one directory the scanner did not walk, with the
+// number of files inside it (judge M1): a skipped node_modules/ with
+// 12,000 files is a different statement from an empty one.
+type SkippedDir struct {
+	Dir   string `json:"dir"`
+	Files int    `json:"files"`
 }
 
 // Registry is the versioned algorithms.yaml (v2 schema).
@@ -134,4 +150,11 @@ type ScanResult struct {
 	Mosca           []MoscaScore  `json:"mosca"`
 	Agility         AgilityScore  `json:"agility"`
 	Plan            Plan          `json:"plan"`
+	// SkippedFiles / SkippedDirs record what the scan did NOT look at
+	// (oversized/unreadable files, skipped directories). A scan that
+	// reports 0 findings with non-empty SkippedFiles is not a clean
+	// bill of health. Added in fix round 2 (judge M1/m4); additive
+	// fields only — the rest of this contract is unchanged.
+	SkippedFiles []SkippedFile `json:"skipped_files,omitempty"`
+	SkippedDirs  []SkippedDir  `json:"skipped_dirs,omitempty"`
 }

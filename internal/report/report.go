@@ -61,10 +61,18 @@ type counts struct {
 	Downgrade          int
 	DowngradeCandidate int
 	HybridOK           int
+	HighRisk           int // Mosca high-risk findings (lead the board report when > 0)
+	SkippedFiles       int
+	SkippedDirs        int
 }
 
 func countFindings(r model.ScanResult) counts {
-	c := counts{Total: len(r.Findings), Probes: len(r.Probes)}
+	c := counts{Total: len(r.Findings), Probes: len(r.Probes), SkippedFiles: len(r.SkippedFiles), SkippedDirs: len(r.SkippedDirs)}
+	for _, m := range r.Mosca {
+		if m.Risk == "high" {
+			c.HighRisk++
+		}
+	}
 	for _, f := range r.Findings {
 		switch f.Status {
 		case "quantum-vulnerable":
@@ -186,8 +194,14 @@ func Markdown(result model.ScanResult) string {
 	fmt.Fprintf(&b, "# PQC scan report — %s\n\n", mdEscape(result.Root))
 	fmt.Fprintf(&b, "Registry version: %s\n\n", mdEscape(result.RegistryVersion))
 	fmt.Fprintf(&b, "## Exposure\n\n%s\n\n", exposureSentence(result))
+	if c.HighRisk > 0 {
+		fmt.Fprintf(&b, "**Mosca risk first: %d finding(s) are high-risk.** Address those before quoting the agility score — a high agility number next to high-risk findings is not a clean bill of health.\n\n", c.HighRisk)
+	}
 	fmt.Fprintf(&b, "- Findings: %d total, %d quantum-vulnerable, %d hybrid, %d approved post-quantum\n",
 		c.Total, c.Vulnerable, c.Hybrid, c.ApprovedPQC)
+	if c.SkippedFiles > 0 || c.SkippedDirs > 0 {
+		fmt.Fprintf(&b, "- Skipped: %d file(s) not read (oversized or unreadable) and %d director(ies) not walked — see scan.json skipped_files / skipped_dirs. A 0-finding report with skipped files is not a clean bill of health.\n", c.SkippedFiles, c.SkippedDirs)
+	}
 	fmt.Fprintf(&b, "- Probes: %d hosts, %d downgrade, %d hybrid\n\n", c.Probes, c.Downgrade, c.HybridOK)
 	fmt.Fprintf(&b, "## Crypto-agility score: %d/100\n\n", result.Agility.Total)
 	fmt.Fprintf(&b, "| Component | Score | Max |\n|---|---|---|\n")
@@ -307,8 +321,10 @@ const htmlTemplate = `<!DOCTYPE html>
 <p>Registry version: {{.Registry}}</p>
 <h2>Exposure</h2>
 <p>{{.Exposure}}</p>
+{{if .Counts.HighRisk}}<p class="warn"><strong>Mosca risk first: {{.Counts.HighRisk}} finding(s) are high-risk.</strong> Address those before quoting the agility score — a high agility number next to high-risk findings is not a clean bill of health.</p>{{end}}
 <ul>
 <li>Findings: {{.Counts.Total}} total, {{.Counts.Vulnerable}} quantum-vulnerable, {{.Counts.Hybrid}} hybrid, {{.Counts.ApprovedPQC}} approved post-quantum</li>
+{{if or .Counts.SkippedFiles .Counts.SkippedDirs}}<li>Skipped: {{.Counts.SkippedFiles}} file(s) not read (oversized or unreadable) and {{.Counts.SkippedDirs}} director(ies) not walked — see scan.json skipped_files / skipped_dirs.</li>{{end}}
 <li>Probes: {{.Counts.Probes}} hosts, {{.Counts.Downgrade}} downgrade, {{.Counts.HybridOK}} hybrid</li>
 </ul>
 <h2>Crypto-agility score: <span class="score">{{.Agility.Total}}/100</span></h2>
@@ -341,8 +357,10 @@ const boardTemplate = `<!DOCTYPE html>
 <title>Board report — PQC exposure for {{.Root}}</title>
 <style>{{.Style}}</style></head><body>
 <h1>Post-quantum exposure — {{.Root}}</h1>
+{{if .Counts.HighRisk}}<p class="warn"><strong>Mosca risk first: {{.Counts.HighRisk}} finding(s) are high-risk.</strong> Fix those before quoting the agility score below — a high agility number next to high-risk findings is not a clean bill of health.</p>{{end}}
 <h2>Exposure in one sentence</h2>
 <p><strong>{{.Exposure}}</strong></p>
+{{if or .Counts.SkippedFiles .Counts.SkippedDirs}}<p class="warn"><strong>Skipped:</strong> {{.Counts.SkippedFiles}} file(s) not read and {{.Counts.SkippedDirs}} director(ies) not walked — see scan.json skipped_files / skipped_dirs. A 0-finding report with skipped files is not a clean bill of health.</p>{{end}}
 <h2>Agility score: <span class="score">{{.Agility.Total}}/100</span></h2>
 <table><tr><th>Component</th><th>Score</th><th>Max</th><th>What it means</th></tr>
 <tr><td>Family concentration</td><td>{{.Agility.FamilyConcentration}}</td><td>25</td><td>How much of key exchange and signatures rests on one mathematical family</td></tr>
