@@ -716,15 +716,18 @@ func DecideAlerts(in DecideInput) ([]Alert, error) {
 		}
 		sort.Strings(affected)
 		// Provenance: the first affected entry's source/date; if no
-		// single entry can be blamed, the registry itself is cited
-		// (version + feed date), never left blank.
+		// single entry can be blamed, the drop is an aggregate
+		// effect (e.g. a replacement-candidate removal, which
+		// movedDown does not count) — cite the confidence sources
+		// of every changed entry that could have moved it, instead
+		// of inventing a source. When no change carries provenance
+		// at all, aggregateProvenance says so explicitly.
 		source, date := "", ""
 		if len(affected) > 0 {
 			prov := byAlg[affected[0]]
 			source, date = prov.ConfidenceSource, prov.ConfidenceDate
 		} else {
-			source = "registry " + newVersion + " (agility re-score)"
-			date = in.FeedDate
+			source, date = aggregateProvenance(in.Changes, in.FeedDate, newVersion)
 		}
 		a, err := NewAlert(AlertAgilityDrop, severity, newVersion, in.FeedDate,
 			affected, "", agilityBefore, agilityAfter, source, date)
@@ -785,6 +788,48 @@ func DecideAlerts(in DecideInput) ([]Alert, error) {
 		return fi < fj
 	})
 	return alerts, nil
+}
+
+// aggregateProvenance cites the confidence sources of the registry
+// changes behind an agility drop that no single entry can be blamed
+// for. Only changes that could have moved agility are cited: downward
+// moves (confidence drop, status demotion) and replacement-candidate
+// changes. Distinct sources are joined in diff order; the date is
+// the latest confidence date among them, or the feed date when none
+// carries a date. When no change carries a source at all —
+// unreachable in practice, since every entry requires one — the
+// fallback says so explicitly instead of presenting a made-up source
+// as a real one.
+func aggregateProvenance(changes []registry.RegistryChange, feedDate, version string) (string, string) {
+	seen := map[string]bool{}
+	var sources []string
+	latest := ""
+	for _, c := range changes {
+		_, hasRepl := fieldChange(c, "replacement_candidates")
+		if !movedDown(c) && !hasRepl {
+			continue
+		}
+		if c.ConfidenceSource == "" {
+			continue
+		}
+		if !seen[c.ConfidenceSource] {
+			seen[c.ConfidenceSource] = true
+			sources = append(sources, c.ConfidenceSource)
+		}
+		if c.ConfidenceDate > latest {
+			latest = c.ConfidenceDate
+		}
+	}
+	if len(sources) == 0 {
+		return "registry " + version + " (agility re-score: no single entry to blame and no changed entry carries a confidence source — aggregate effect, see rescore-diff.json)", feedDate
+	}
+	if latest == "" {
+		latest = feedDate
+	}
+	if len(sources) == 1 {
+		return sources[0], latest
+	}
+	return strings.Join(sources, "; ") + " (aggregate agility re-score, registry " + version + ")", latest
 }
 
 // planMoveMatches reports whether a plan move for finding f is

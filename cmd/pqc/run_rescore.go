@@ -11,10 +11,13 @@
 // input is refused.
 //
 // Registry resolution: explicit --registry wins; else the active
-// registry from the store dir (default $HOME/.pqc — registry.yaml in
-// that dir, loaded with the strict parser); else the embedded
-// registry. A registry file that fails the strict parser is a hard
-// error — there is no fallback to the embedded registry, ever.
+// registry from the store dir (default $HOME/.pqc — loaded through
+// registry.LoadStore, which verifies the registry file's hash
+// against feed-state.json, so a store registry edited in place is
+// refused loudly, never silently re-scored against); else the
+// embedded registry. A registry file that fails the strict parser
+// is a hard error — there is no fallback to the embedded registry,
+// ever.
 //
 // Determinism (W-18): same inputs twice produce byte-identical
 // outputs. All diff lists are sorted, no timestamps are added, and
@@ -247,11 +250,15 @@ type resolvedRegistry struct {
 
 // resolveRescoreRegistry picks the registry for a rescore: an
 // explicit --registry file wins; else the active registry from the
-// store dir (registry.yaml there, strict parser); else the embedded
-// registry. A store file that exists but fails the strict parser is
-// a hard error, never a silent fallback to embedded — same rule as
-// --registry. A missing store file simply means "no active registry
-// installed yet" and falls through to embedded.
+// store dir, loaded through registry.LoadStore so a store whose
+// registry hash does not match feed-state.json is refused loudly,
+// never silently re-scored against (B2); else the embedded
+// registry. Only a store holding no files at all falls through to
+// embedded — a store holding a registry.yaml without a matching
+// feed-state.json is an inconsistent store, not an absent one, and
+// LoadStore refuses it. A registry file that fails the strict
+// parser is a hard error, never a silent fallback to embedded —
+// same rule as --registry.
 func resolveRescoreRegistry(registryFile, storeDir string) (resolvedRegistry, error) {
 	if registryFile != "" {
 		reg, err := loadRegistry(registryFile, false)
@@ -273,14 +280,18 @@ func resolveRescoreRegistry(registryFile, storeDir string) (resolvedRegistry, er
 		storeDir = filepath.Join(home, ".pqc")
 	}
 	storePath := filepath.Join(storeDir, "registry.yaml")
-	if _, err := os.Stat(storePath); err == nil {
-		reg, err := registry.LoadFile(storePath)
+	if storeHasFiles(storeDir) {
+		// The store is in use: verify it through LoadStore, which
+		// checks the registry file's hash against feed-state.json
+		// before the registry is trusted. An in-place edit of the
+		// installed registry (hash mismatch), a missing state file,
+		// or an unparsable registry is a loud error — never silent
+		// use, and never a fallback to embedded (B2).
+		reg, _, err := registry.LoadStore(storeDir)
 		if err != nil {
-			return resolvedRegistry{}, fmt.Errorf("load active registry %s: %w", storePath, err)
+			return resolvedRegistry{}, fmt.Errorf("load active registry from store %s: %w", storeDir, err)
 		}
 		return resolvedRegistry{reg: reg, source: "store:" + storePath}, nil
-	} else if err != nil && !os.IsNotExist(err) {
-		return resolvedRegistry{}, fmt.Errorf("stat active registry %s: %w", storePath, err)
 	}
 	reg, err := registry.Load()
 	if err != nil {

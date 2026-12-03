@@ -361,6 +361,109 @@ func TestDecideAgilityDrop(t *testing.T) {
 	}
 }
 
+// TestDecideAgilityDropFallbackProvenance (m2): when an agility
+// drop has no single entry to blame, the alert cites the confidence
+// sources of the changes behind the drop — never a synthetic source.
+func TestDecideAgilityDropFallbackProvenance(t *testing.T) {
+	rsa := testEntry("RSA-2048", "classical", "quantum-vulnerable", "high",
+		model.ReplacementCandidate{ID: "ML-KEM-768", Family: "structured-lattice"},
+		model.ReplacementCandidate{ID: "HQC-256", Family: "code-based"})
+	kem := testEntry("ML-KEM-768", "structured-lattice", "approved", "high")
+	hqc := testEntry("HQC-256", "code-based", "watch", "medium")
+	oldReg := testReg("2.0.1", rsa, kem, hqc)
+	findings := []model.Finding{testFinding("RSA-2048")}
+
+	// A replacement-candidate removal with no confidence/status move:
+	// the per-algorithm alert fires, and the agility drop (10 points)
+	// has no single entry to blame — its provenance must be the
+	// changed entry's real confidence source, not a synthetic string.
+	newRSA := testEntry("RSA-2048", "classical", "quantum-vulnerable", "high",
+		model.ReplacementCandidate{ID: "ML-KEM-768", Family: "structured-lattice"})
+	newReg := testReg("2.0.2", newRSA, kem, hqc)
+	changes := []registry.RegistryChange{
+		changed("RSA-2048", "classical", "quantum-vulnerable", "high",
+			replChange("ML-KEM-768(structured-lattice), HQC-256(code-based)", "ML-KEM-768(structured-lattice)")),
+	}
+	alerts, err := DecideAlerts(decideInput(changes, oldReg, newReg, findings, 40, 30))
+	if err != nil {
+		t.Fatal(err)
+	}
+	agility := findAlert(t, alerts, AlertAgilityDrop)
+	if agility.Source != "test source" || agility.Date != "2026-12-03" {
+		t.Errorf("agility provenance = %q / %q, want the changed entry's real source/date", agility.Source, agility.Date)
+	}
+	if strings.Contains(agility.Source, "agility re-score") {
+		t.Errorf("agility source is synthetic: %q", agility.Source)
+	}
+	if len(agility.AffectedAlgorithms) != 0 {
+		t.Errorf("agility affected = %v, want none (no single entry to blame)", agility.AffectedAlgorithms)
+	}
+
+	// Two changes with distinct sources: both are cited, joined,
+	// with the aggregate framing explicit.
+	changes2 := []registry.RegistryChange{
+		{
+			Algorithm: "RSA-2048", Kind: "changed",
+			Changes: []registry.FieldChange{replChange("ML-KEM-768(structured-lattice), HQC-256(code-based)", "ML-KEM-768(structured-lattice)")},
+			Family:  "classical", Status: "quantum-vulnerable", Confidence: "high",
+			ConfidenceSource: "CIRG assessment 2026-12-03", ConfidenceDate: "2026-12-03",
+		},
+		{
+			Algorithm: "ML-KEM-768", Kind: "changed",
+			Changes: []registry.FieldChange{replChange("HQC-256(code-based)", "")},
+			Family:  "structured-lattice", Status: "approved", Confidence: "high",
+			ConfidenceSource: "NIST IR 8547 final 2026-10-27", ConfidenceDate: "2026-10-27",
+		},
+	}
+	alerts, err = DecideAlerts(decideInput(changes2, oldReg, newReg, findings, 40, 30))
+	if err != nil {
+		t.Fatal(err)
+	}
+	agility = findAlert(t, alerts, AlertAgilityDrop)
+	if !strings.Contains(agility.Source, "CIRG assessment 2026-12-03") ||
+		!strings.Contains(agility.Source, "NIST IR 8547 final 2026-10-27") ||
+		!strings.Contains(agility.Source, "aggregate agility re-score") {
+		t.Errorf("multi-source agility provenance = %q, want both real sources joined with the aggregate framing", agility.Source)
+	}
+	if agility.Date != "2026-12-03" {
+		t.Errorf("multi-source agility date = %q, want the latest confidence date", agility.Date)
+	}
+
+	// No change carries a source at all (defensive only — the strict
+	// parser requires one per entry): the fallback must say so
+	// explicitly rather than inventing a source.
+	changes3 := []registry.RegistryChange{
+		{
+			Algorithm: "AES-256", Kind: "changed",
+			Changes: []registry.FieldChange{replChange("ML-KEM-768(structured-lattice)", "")},
+			Family:  "symmetric", Status: "sound", Confidence: "high",
+		},
+	}
+	alerts, err = DecideAlerts(decideInput(changes3, oldReg, newReg, findings, 40, 30))
+	if err != nil {
+		t.Fatal(err)
+	}
+	agility = findAlert(t, alerts, AlertAgilityDrop)
+	if !strings.Contains(agility.Source, "no single entry to blame") ||
+		!strings.Contains(agility.Source, "no changed entry carries a confidence source") {
+		t.Errorf("sourceless agility provenance = %q, want the explicit fallback", agility.Source)
+	}
+	if agility.Date != "2026-12-03" {
+		t.Errorf("sourceless agility date = %q, want the feed date", agility.Date)
+	}
+}
+
+func findAlert(t *testing.T, alerts []Alert, typ string) *Alert {
+	t.Helper()
+	for i := range alerts {
+		if alerts[i].Type == typ {
+			return &alerts[i]
+		}
+	}
+	t.Fatalf("no %s alert in %+v", typ, alerts)
+	return nil
+}
+
 func TestDecideReplacementRemoved(t *testing.T) {
 	rsa := testEntry("RSA-2048", "classical", "quantum-vulnerable", "high",
 		model.ReplacementCandidate{ID: "ML-KEM-768", Family: "structured-lattice"},
