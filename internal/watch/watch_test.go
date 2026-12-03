@@ -642,3 +642,38 @@ func TestMoscaAndPlanMoves(t *testing.T) {
 		t.Fatal("PlanMoves on identical plans must be empty")
 	}
 }
+
+func TestMergeAlerts(t *testing.T) {
+	// P4 (judge r8): the write-path merge — a run that derives
+	// new alerts while prior alerts stand for a version the
+	// checked registry did not strictly advance past must hold
+	// the union in the artifact, not only the new ones. A new
+	// alert with the same dedup key replaces the prior entry
+	// (its detail is current), and the result is sorted by
+	// dedup key so the file is stable across runs.
+	status := Alert{Type: AlertStatusChange, Severity: SeverityAdvisory, RegistryVersion: "2.0.2", FeedDate: "2026-12-03", AffectedAlgorithms: []string{"ML-KEM-768"}, Detail: "confidence high -> medium; status approved -> watch"}
+	gapOld := Alert{Type: AlertVerificationGap, Severity: SeverityAction, RegistryVersion: "2.0.2", FeedDate: "2026-12-03", Detail: "0 alert(s) on record"}
+	gapNew := Alert{Type: AlertVerificationGap, Severity: SeverityAction, RegistryVersion: "2.0.2", FeedDate: "2026-12-03", Detail: "1 alert(s) on record: status-change ML-KEM-768"}
+
+	merged := mergeAlerts([]Alert{gapNew}, []Alert{status, gapOld})
+	if len(merged) != 2 {
+		t.Fatalf("mergeAlerts = %d alerts, want 2 (union, not only the new one)", len(merged))
+	}
+	// Sorted by dedup key: status-change (s...) before
+	// verification-gap (v...); the gap entry carries the NEW
+	// detail, and the standing status-change survives.
+	if merged[0].Type != AlertStatusChange || merged[0].Detail != status.Detail {
+		t.Errorf("merged[0] = %+v, want the standing status-change alert", merged[0])
+	}
+	if merged[1].Type != AlertVerificationGap || merged[1].Detail != gapNew.Detail {
+		t.Errorf("merged[1] = %+v, want the new gap alert with current detail", merged[1])
+	}
+	// Disjoint sets concatenate; an empty new set is the
+	// caller's preservation path, not the merge.
+	if got := mergeAlerts(nil, []Alert{status}); len(got) != 1 {
+		t.Errorf("mergeAlerts(nil, prior) = %d, want 1", len(got))
+	}
+	if got := mergeAlerts([]Alert{gapNew}, nil); len(got) != 1 {
+		t.Errorf("mergeAlerts(new, nil) = %d, want 1", len(got))
+	}
+}

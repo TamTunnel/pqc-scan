@@ -214,7 +214,13 @@ name as its predecessor — and the active registry comes from the
 signed store: an unbound recorded diff cannot be the sole basis
 for "no alerts", so the transition is re-derived from signed
 material and missing alerts are re-raised (or the run refuses when
-the old side cannot be resolved). The general rule: "no alerts" is
+the old side cannot be resolved). The transition starts at the
+earlier of the stored scan's version and the state's recorded
+version: when the scan was re-scored ahead of the state, resolving
+at the scan's version alone would silently skip the state's span —
+a forged recorded registry plus a scan ahead of the state once
+exited 0 "no alerts" with a real weakening never raised. The
+general rule: "no alerts" is
 reported only when the full history from the scan's recorded
 registry version to the current version has been checked against
 signed material; anything that cannot be verified is disclosed
@@ -230,8 +236,13 @@ current registry — deleting the state does not clear it: the next
 run refuses loudly (no prior registry state to compare against)
 until a baseline is re-established with `--registry` — and it
 states whether the unchecked span has any alert on record in the
-alert history, so the honest case (the weakening was already
-raised) is distinguishable from the forged case (it never was). A warning alone could not do
+alert history — the lookup matches material registry weakenings
+recorded anywhere in [step end, active version], because an alert
+re-derived at a later version is recorded at the active version,
+not at the step's end; the gap alert itself and feed-verification
+failures do not count as on-record weakenings — so the honest case
+(the weakening was already raised) is distinguishable from the
+forged case (it never was). A warning alone could not do
 that: its text is identical in both cases, and an exit-code-only
 pipeline never reads it. The honest lagging-scan flow therefore
 exits 1 with the gap alert until re-scanned — the verified suffix
@@ -269,18 +280,34 @@ than re-raising what cannot be recomputed. A store
 whose files were edited, re-signed by another key, or rolled back
 after install is refused loudly, never silently used — and version
 monotonicity holds at load too: `watch` refuses a registry (store
-or embedded fallback — an emptied store falls back to the embedded
-registry, which is refused when it is older than the anchor)
+or embedded fallback — a genuinely empty or absent store falls back
+to the embedded registry, which is refused when it is older than the
+anchor; a store reduced to only its `.sig` is a damaged store, not
+an empty one, and is refused at load — "no registry installed" —
+in both `watch` and `rescore`, never silently falling back to
+embedded, which could mask a downgrade the store's registry once
+held)
 older than the version it last applied (anchored in
 `watch-state.json`), and `rescore` refuses a registry older than
-the registry version the stored scan was scored under. `--verify-key <file>` verifies against an
+the registry version the stored scan was scored under. An honest
+old scan against a manifest-less active registry is refused, not
+gap-alerted — there is no verified suffix to scope a gap alert to,
+so the transition is wholly unverifiable from signed material; a
+genuine re-scan under that registry recovers (exit 0, state
+advances). `--verify-key <file>` verifies against an
 organisation's own key instead of the embedded maintainer key, in
 all three commands; the key fingerprint used is recorded in the state
 file. A run that fails verification, or that checks an older registry
 than the one that raised alerts, never clears the alert record:
 `alerts.json` is only overwritten with an empty set when the registry
 version strictly advanced past the version it records — otherwise the
-prior alerts are preserved and the run warns loudly. A corrupt
+prior alerts are preserved and the run warns loudly; and when a run
+derives new alerts while prior alerts stand for a version the checked
+registry did not strictly advance past, the file holds the union of
+the two (a new alert replaces the prior entry with the same dedup
+key — its detail is current), sorted by dedup key — a repeating
+alert, such as the verification-gap alert, never evicts an
+already-raised alert from the artifact on a later run. A corrupt
 `alerts.json` is never silently rewritten: the run warns loudly and
 re-derives the alert set from signed material, restoring the record
 rather than leaving the corrupt file as the record — and the

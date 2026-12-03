@@ -891,6 +891,12 @@ func TestRescoreEmptiedStoreFallbackRefused(t *testing.T) {
 	// legitimate embedded path is unaffected: re-scoring the
 	// baseline scan (2.0.1) with an empty store exits 0 — anchor
 	// equals resolved version, so no regression.
+	//
+	// m1 (judge r8) splits the two variants: a store reduced
+	// to only its .sig is a damaged store, refused at the store
+	// load ("no registry installed") before any fallback — so
+	// the baseline rescore refuses there too. Only a genuinely
+	// absent store falls through to embedded.
 	for _, variant := range []string{"files", "dir"} {
 		dir := t.TempDir()
 		scanPath, _ := writeBaselineScan(t, dir)
@@ -927,12 +933,30 @@ func TestRescoreEmptiedStoreFallbackRefused(t *testing.T) {
 		if code != 1 {
 			t.Fatalf("[%s] emptied-store rescore exit = %d, want 1 (refusal)", variant, code)
 		}
-		mustContain(t, errOut, "older than the registry version the stored scan was scored under", "emptied-store stderr")
+		if variant == "files" {
+			// m1 (judge r8): lone .sig is a damaged store.
+			mustContain(t, errOut, "no registry installed", "emptied-store stderr")
+		} else {
+			mustContain(t, errOut, "older than the registry version the stored scan was scored under", "emptied-store stderr")
+		}
 		if _, err := os.Stat(filepath.Join(outDir2, "scan.json")); !os.IsNotExist(err) {
 			t.Errorf("[%s] rescore wrote outputs against an emptied store", variant)
 		}
 		// Legitimate embedded path: the baseline scan (2.0.1)
-		// against the empty store exits 0.
+		// against the empty store exits 0. A lone .sig is not
+		// an empty store (m1): the baseline rescore refuses
+		// there too.
+		if variant == "files" {
+			outDir3 := filepath.Join(dir, "out-baseline")
+			code, _, errOut = capture(t, func() int {
+				return runRescore([]string{"--scan", scanPath, "--store", storeDir, "--verify-key", keyFile, "--out", outDir3})
+			})
+			if code == 0 {
+				t.Fatalf("[%s] baseline rescore with .sig-only store exit = 0, want non-zero (refused)", variant)
+			}
+			mustContain(t, errOut, "no registry installed", "baseline .sig-only stderr")
+			continue
+		}
 		outDir3 := filepath.Join(dir, "out-baseline")
 		code, _, errOut = capture(t, func() int {
 			return runRescore([]string{"--scan", scanPath, "--store", storeDir, "--verify-key", keyFile, "--out", outDir3})
@@ -940,5 +964,36 @@ func TestRescoreEmptiedStoreFallbackRefused(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("[%s] baseline rescore with empty store exit = %d, want 0: %s", variant, code, errOut)
 		}
+	}
+}
+
+func TestRescoreSigOnlyStoreRefused(t *testing.T) {
+	// m1 (judge r8): a store reduced to only its .sig is a
+	// damaged store, not an empty one — rescore must refuse
+	// loudly instead of silently falling back to the embedded
+	// registry (which could mask a downgrade the store's
+	// registry once held). An empty store dir still falls
+	// through to embedded (TestRescoreStoreRegistry); a lone
+	// .sig proves a store existed and lost its registry.
+	dir := t.TempDir()
+	scanPath, _ := writeBaselineScan(t, dir)
+	storeDir, pub, _ := writeStore(t, loadEmbeddedYAML(t))
+	keyFile := writeKeyFile(t, pub)
+	if err := os.Remove(filepath.Join(storeDir, "registry.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(storeDir, "feed-state.json")); err != nil {
+		t.Fatal(err)
+	}
+	outDir := filepath.Join(dir, "out")
+	code, _, errOut := capture(t, func() int {
+		return runRescore([]string{"--scan", scanPath, "--store", storeDir, "--verify-key", keyFile, "--out", outDir})
+	})
+	if code == 0 {
+		t.Fatalf("rescore with .sig-only store exit = 0, want non-zero (refused)")
+	}
+	mustContain(t, errOut, "no registry installed", "rescore .sig-only stderr")
+	if _, err := os.Stat(filepath.Join(outDir, "scan.json")); !os.IsNotExist(err) {
+		t.Errorf("rescore wrote outputs against a .sig-only store")
 	}
 }
