@@ -1,5 +1,6 @@
 # Built binary and build output
-pqc
+# Anchored: a bare "pqc" would also match (and hide) the cmd/pqc/
+/pqc
 /dist/
 # Test artefacts
 *.test

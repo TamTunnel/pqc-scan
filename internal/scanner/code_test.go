@@ -753,13 +753,37 @@ func TestTrapBasicAuthAndSessionSecret(t *testing.T) {
 }
 
 func TestTrapMathRandom(t *testing.T) {
-	// Math.random is deliberately NOT flagged in JS/TS: it is used for
-	// non-security purposes (e.g. a fake email local-part in a test
-	// helper) and flagging it would be a false positive against the
-	// Dec 1 ground truth.
+	// Math.random() with no security context on the line is NOT
+	// flagged: the schedwell test helper uses it for a fake email
+	// local-part, not a token. Flagging every Math.random() call
+	// would be a false positive against the Dec 1 ground truth.
+	// The security-context cases are covered by TestJSMathRandomToken.
 	dir := t.TempDir()
 	writeSeed(t, dir, "helpers.ts", "export function fakeEmail(): string {\n  return \"staff\" + Date.now() + Math.random().toString(36).slice(2, 8) + \"@example.com\";\n}\n")
 	mustNone(t, scanCode(t, dir), "helpers.ts")
+}
+
+// TestJSMathRandomToken pins the M2 fix (REVIEW-v0.1): Math.random()
+// IS flagged as PRNG-WEAK when the same line names a security use.
+// The seeds mirror the redteam testdata/sec-insecure-random fixtures
+// (vulnerable.js / vulnerable.ts), which the old blanket exclusion
+// left invisible. The negatives mirror real non-security uses: the
+// spendcap test UID helper and a bare Math.random() call.
+func TestJSMathRandomToken(t *testing.T) {
+	dir := t.TempDir()
+	writeSeed(t, dir, "vulnerable.js", "// Vulnerable: predictable PRNG used for a session token.\nfunction newSessionToken() {\n  const token = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);\n  return token;\n}\n")
+	writeSeed(t, dir, "vulnerable.ts", "// Vulnerable: predictable PRNG used for a session token.\nexport function newSessionToken(): string {\n  const token = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);\n  return token;\n}\n")
+	writeSeed(t, dir, "uid.ts", "const uid = () => `p${++n}_${Math.random().toString(36).slice(2, 10)}`;\n")
+	writeSeed(t, dir, "bare.js", "const x = Math.random();\n")
+	fs := scanCode(t, dir)
+	for _, file := range []string{"vulnerable.js", "vulnerable.ts"} {
+		got := inFile(fs, file)
+		if len(got) != 1 || got[0].Algorithm != "PRNG-WEAK" {
+			t.Errorf("%s: want exactly one PRNG-WEAK finding, got %+v", file, got)
+		}
+	}
+	mustNone(t, fs, "uid.ts")
+	mustNone(t, fs, "bare.js")
 }
 
 // ---------------------------------------------------------------------------

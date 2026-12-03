@@ -1115,6 +1115,7 @@ var (
 	jsRandomUUID   = regexp.MustCompile(`\brandomUUID\s*\(`)
 	jsRandomInt    = regexp.MustCompile(`\brandomInt\s*\(`)
 	jsGetRandVals  = regexp.MustCompile(`\bgetRandomValues\s*\(`)
+	jsMathRandom   = regexp.MustCompile(`\bMath\.random\s*\(`)
 	jsBcryptCall   = regexp.MustCompile(`\bbcrypt(?:js)?\.(hash|compare|hashSync|compareSync|genSalt|genSaltSync)\s*\(`)
 	jsBcryptImp    = regexp.MustCompile(`(?:require\(\s*|from\s+)["']bcrypt(js)?["']`)
 	jsJWTImp       = regexp.MustCompile(`(?:require\(\s*|from\s+)["']jsonwebtoken["']`)
@@ -1260,6 +1261,38 @@ func subtleAlgo(name, window string) (string, string, float64) {
 	return "", "", 0
 }
 
+// mathRandomSecurityContext reports whether a line using Math.random()
+// plausibly generates a security value: the same line names a token,
+// session, secret, password, reset, auth, nonce, OTP, CSRF token, API
+// key or credential. Lines naming an email address (or an @-address)
+// are excluded — the schedwell test helper builds a fake email
+// local-part from Math.random(), and that is not a security use.
+// Bare Math.random() with no security name on the line is not flagged:
+// flagging every call would drown the report in false positives (test
+// UIDs, UI shuffles, React's internal id suffix), and a line-level rule
+// cannot tell those apart from a token. Evidence for the split: the
+// redteam testdata/sec-insecure-random vulnerable.js/vulnerable.ts
+// token cases are flagged, while the schedwell fake-email helper and
+// the spendcap test UID helper are not (TestJSMathRandomToken,
+// TestTrapMathRandom).
+func mathRandomSecurityContext(line string) bool {
+	lower := strings.ToLower(line)
+	if strings.Contains(lower, "@") || strings.Contains(lower, "example.com") ||
+		strings.Contains(lower, "email") || strings.Contains(lower, "mailto") {
+		return false
+	}
+	for _, kw := range []string{
+		"token", "session", "secret", "password", "passwd", "reset",
+		"auth", "nonce", "otp", "csrf", "api-key", "api_key", "apikey",
+		"credential", "privatekey", "private_key",
+	} {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
+}
+
 func scanJSFile(bs *builders, rel string, data []byte, test bool) {
 	rawLines := strings.Split(string(data), "\n")
 	lines := stripJSComments(rawLines)
@@ -1294,6 +1327,12 @@ func scanJSFile(bs *builders, rel string, data []byte, test bool) {
 		}
 		if jsRandomInt.MatchString(line) {
 			add("CSPRNG", "random", "node:crypto", "randomInt", ln, 0.9)
+		}
+		if jsMathRandom.MatchString(line) && mathRandomSecurityContext(line) {
+			// PRNG-WEAK, confidence 0.6: the line-level context rule
+			// (see mathRandomSecurityContext) is a heuristic, not
+			// proof of a security use.
+			add("PRNG-WEAK", "random", "Math.random", "Math.random", ln, 0.6)
 		}
 		if jsGetRandVals.MatchString(line) {
 			add("CSPRNG", "random", "WebCrypto", "getRandomValues", ln, 0.9)
@@ -1452,11 +1491,15 @@ func scanJSFile(bs *builders, rel string, data []byte, test bool) {
 				add("Ed25519", "signature", "node:crypto", "createSign("+m[1]+")", ln, 0.7)
 			}
 		}
-		// Deliberately NOT flagged: Math.random (too noisy in JS — the
-		// schedwell test helper uses it for a fake email local-part, not
-		// a token), bare base64 encoding (Basic auth), SESSION_SECRET env
-		// vars, and pgcrypto CREATE EXTENSION without a crypt()/digest()/
-		// gen_salt() call. None of those match any pattern above.
+		// Deliberately NOT flagged: bare Math.random() with no security
+		// context on the line (e.g. the schedwell test helper's fake
+		// email local-part, a test UID, a UI shuffle), bare base64
+		// encoding (Basic auth), SESSION_SECRET env vars, and pgcrypto
+		// CREATE EXTENSION without a crypt()/digest()/gen_salt() call.
+		// Math.random() IS flagged when the same line names a security
+		// use — see mathRandomSecurityContext. That is a line-level
+		// heuristic: a token built across lines, or named only in the
+		// enclosing function, is missed. README residual risks says so.
 	}
 	// Import-only builders survive only when no call fired for that
 	// library in the file: a call raises the same builder's confidence

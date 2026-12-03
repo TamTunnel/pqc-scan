@@ -143,8 +143,11 @@ signatures, HQC watched as a KEX backup) scores higher.
 
 **What if a host "supports hybrid"?** Check both handshakes. A host
 that negotiates hybrid-only but picks classical when both are offered
-is a downgrade finding — the Dec 1 validation found 8 of 8 hosts doing
-exactly that. `pqc probe` records both negotiated groups.
+is a downgrade finding. The Dec 1 validation found 8 of 8 hosts
+picking classical when both are offered — but on every one the
+hybrid-only handshake failed, so they are reported as
+downgrade-candidates, not proven downgrades (see residual risks).
+`pqc probe` records both negotiated groups.
 
 **RSA-2048 is broken now, right?** No. RSA-2048 is **not** broken: no
 2048-bit key has been factored (largest public factor: RSA-896, Sept
@@ -195,27 +198,55 @@ workflows/pqc.yml` for an example that builds the binary, runs
   simulation) is a test, not a guarantee.
 - **Signatures are the hardest part.** None of the eight Dec 2
   signatories' sites presented a PQC certificate in Dec 3 testing.
+- **JS/TS `Math.random()` is flagged only in a security context.**
+  A `Math.random()` call is reported as PRNG-WEAK only when the same
+  line names a security use (token, session, secret, password, reset,
+  auth, nonce, OTP, CSRF, API key, credential). Bare `Math.random()`
+  — a test UID, a fake-email local-part, a UI shuffle — is not
+  flagged, and a token built across lines, or named only in the
+  enclosing function, is missed. Check token generation manually
+  where it spans lines.
+- **Toolchain is Go 1.26.0, spec asked for 1.27.** ASSESSMENT-v2 §5
+  specifies a Go 1.27 toolchain; this build was built and tested
+  with the Go 1.26.0 toolchain installed on this machine, `go` line
+  1.24. There is no functional gap: X25519MLKEM768 is offered live
+  by the Go 1.26 stdlib, and the probe, scanner and CBOM validation
+  all pass. Re-test on a 1.27 toolchain before claiming 1.27.
   The scanner finds signature uses; it does not migrate them.
 - **Coverage limits.** The scanner cannot see inside unreadable
   firmware or HSM-bound keys; those are reported as unknown / manual
   review, never hidden as clean. False positives and negatives are
   possible; every finding carries its evidence and confidence so it
   can be checked.
-- **TLS probe: hybrid-only handshakes fail against real hosts from a
-  Go client.** Verified 2026-12-03 with a minimal Go stdlib probe
-  (independent of this tool): offering only X25519MLKEM768 to
-  google.com, cloudflare.com, github.com, amazon.com, apple.com,
-  microsoft.com, wikipedia.org, nginx.org, openai.com and
-  anthropic.com all return a TLS handshake_failure alert, while the
-  same client negotiates hybrid-only against a local Go server. The
-  probe therefore reports these hosts as **downgrade-candidate** (they
-  pick classical X25519 when both groups are offered, and hybrid
-  support could not be verified) rather than claiming a proven
-  downgrade. A proven "downgrade" requires a successful hybrid-only
-  handshake; until the client-side cause is understood (server policy
-  vs. Go ClientHello composition), treat the candidate label as the
-  ceiling. The probe honours HTTPS_PROXY via CONNECT, falling back to
-  a direct dial if the proxy dial fails.
+- **TLS probe: hybrid-only handshakes fail against real hosts, and
+  `downgrade-candidate` is the ceiling there.** Verified 2026-12-03
+  with two independent clients (a minimal Go stdlib probe and OpenSSL
+  3.5.4 `s_client`, both through the same egress proxy): offering
+  only X25519MLKEM768 to google.com, cloudflare.com, github.com,
+  amazon.com, apple.com, microsoft.com, wikipedia.org, nginx.org,
+  openai.com and anthropic.com all return a TLS handshake_failure
+  alert, while the same clients negotiate hybrid-first (server picks
+  X25519) and hybrid+P-256+P-384 (server picks P-256) — and fail
+  again on hybrid+P-521 and hybrid+X448. The cause is **server
+  policy**, not Go's ClientHello and not the proxy: the offer must
+  contain a classical group the server supports. A multi-group offer
+  containing hybrid therefore cannot distinguish "supports hybrid,
+  prefers classical" from "no hybrid support" (both predict a
+  classical pick), so it must not upgrade a candidate to a proven
+  downgrade. The probe reports these hosts as **downgrade-candidate**
+  (they pick classical X25519 when both groups are offered, and
+  hybrid support could not be verified). A proven "downgrade"
+  requires a successful hybrid-only handshake; that path is tested
+  locally (a hybrid server classifies `hybrid`, and the classifier
+  table covers `downgrade`), so any host that does accept hybrid-only
+  will be classified correctly. Full evidence:
+  `internal/probe/DECIDING-TEST-2026-12-03.md`. Note the Sulat Dec 3
+  result (hybrid-only succeeded on their test) is not reproduced by
+  either client here; their hosts and client are unknown from the
+  report, so neither result is disproven — the probe records both
+  offerings so the two tests are never conflated. The probe honours
+  HTTPS_PROXY via CONNECT, falling back to a direct dial if the proxy
+  dial fails.
 - **Line-based finding IDs make `diff` noisy on line shifts.**
   Finding IDs are `source|algorithm|file|line`, so deleting lines
   above a finding renumbers it into an added+removed pair. `check`
