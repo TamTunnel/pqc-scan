@@ -14,8 +14,9 @@
 // registry from the store dir (default $HOME/.pqc — loaded through
 // registry.LoadStore, which re-verifies the store at load time:
 // signature, key-fingerprint binding, recorded public key, hash
-// chain — against the verifying key (--verify-key, else the embedded
-// maintainer key), before the registry is used for anything); else
+// chain, and the state bound to the signed bytes — against the
+// verifying key (--verify-key, else the embedded maintainer key),
+// before the registry is used for anything); else
 // the embedded registry. A registry file that fails the strict parser
 // is a hard error — there is no fallback to the embedded registry,
 // ever.
@@ -211,15 +212,31 @@ func runRescore(args []string) int {
 		return 1
 	}
 
+	// A stored scan with no recorded registry version carries no
+	// rollback anchor: the M2 check below cannot run against it,
+	// so using a store registry against it would be fail-open
+	// (m2) — a rolled-back store would re-score silently. Refuse
+	// loudly; re-run `pqc scan` to produce a scan that records
+	// its registry version. The embedded/explicit-registry paths
+	// have no store and no anchor to check, so they are unaffected.
+	if resolved.feedState != nil && stored.RegistryVersion == "" {
+		fmt.Fprintf(stderr, "pqc rescore: refusing to re-score %s against the feed store: the stored scan records no registry version, so a rolled-back store cannot be detected — re-run `pqc scan` to produce a scan with a recorded registry version\n", in)
+		return 1
+	}
+
 	// Load-time rollback protection (M2): a store older than the
 	// registry version the stored scan was scored under is refused,
 	// loudly — a whole-store restore must not silently re-score an
 	// alerted registry as sound. The anchor is the stored scan's
-	// recorded registry version. The explicit --registry path has
+	// recorded registry version. The version compared is the SIGNED
+	// registry version (resolved.reg.Version) — never the state's
+	// copy of it: LoadStore binds the state to the signed bytes,
+	// but the decision itself must read the authority, not the
+	// cache (judge r2 M1). The explicit --registry path has
 	// no store and no anchor, so it is not refused.
 	if resolved.feedState != nil && stored.RegistryVersion != "" &&
-		registry.CompareVersions(resolved.feedState.Version, stored.RegistryVersion) < 0 {
-		fmt.Fprintf(stderr, "pqc rescore: refusing to use feed store registry %s: it is older than the registry version the stored scan was scored under (%s) — a rolled-back store; re-run `pqc registry update`\n", resolved.feedState.Version, stored.RegistryVersion)
+		registry.CompareVersions(resolved.reg.Version, stored.RegistryVersion) < 0 {
+		fmt.Fprintf(stderr, "pqc rescore: refusing to use feed store registry %s: it is older than the registry version the stored scan was scored under (%s) — a rolled-back store; re-run `pqc registry update`\n", resolved.reg.Version, stored.RegistryVersion)
 		return 1
 	}
 	oldReg, diffNote, err := resolveOldRegistry(*oldRegistryFile, stored)

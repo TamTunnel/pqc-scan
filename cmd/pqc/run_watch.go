@@ -13,8 +13,9 @@
 // active registry (default $HOME/.pqc), loaded through
 // registry.LoadStore, which re-verifies the store at load time —
 // signature, key-fingerprint binding, recorded public key, hash
-// chain — against the verifying key (--verify-key, else the embedded
-// maintainer key), before the registry is used for anything; else
+// chain, and the state bound to the signed bytes — against the
+// verifying key (--verify-key, else the embedded maintainer key),
+// before the registry is used for anything; else
 // the embedded registry. A store whose registry was tampered with
 // or rolled back is refused loudly, never silently used.
 //
@@ -144,16 +145,13 @@ func runWatch(args []string) int {
 		}
 	}
 
-	// Feed date: the store's recorded feed date first, then the
-	// registry's feed manifest date, then the latest confidence date
-	// in the registry. Every alert cites it (W-14).
-	feedDate := ""
-	if feedState != nil {
-		feedDate = feedState.Date
-	}
-	if feedDate == "" {
-		feedDate = watch.RegistryDate(activeReg.Model())
-	}
+	// Feed date: the registry manifest date first — the signed
+	// bytes are the source of truth for provenance (m1). The
+	// state's date is bound to it by LoadStore, so this is belt
+	// and braces: a forged state date can no longer reach an
+	// alert. Falls back to the latest confidence date when the
+	// registry carries no manifest date. Every alert cites it (W-14).
+	feedDate := watch.RegistryDate(activeReg.Model())
 	if feedDate == "" {
 		fmt.Fprintf(stderr, "pqc watch: registry %s carries no date (no feed manifest, no confidence dates) — cannot cite a feed date for alerts\n", activeReg.Version)
 		return 1
@@ -195,6 +193,10 @@ func runWatch(args []string) int {
 	// version watch last applied is refused, loudly — a whole-store
 	// restore must not silently undo an alerted registry. The
 	// anchor is watch-state.json, which survives a store restore.
+	// The version compared is the SIGNED registry version
+	// (activeReg.Version) — never the state's copy of it: LoadStore
+	// binds the state to the signed bytes, but the decision itself
+	// must read the authority, not the cache (judge r2 M1).
 	// No usable state means no anchor: the run re-checks from the
 	// stored scan's registry version instead (and may re-alert).
 	// The explicit --registry path has no store and no anchor, so
@@ -202,8 +204,8 @@ func runWatch(args []string) int {
 	// WriteAlerts never empties a non-empty alert set except on a
 	// strict version advance).
 	if state != nil && state.RegistryVersion != "" && feedState != nil &&
-		registry.CompareVersions(feedState.Version, state.RegistryVersion) < 0 {
-		fmt.Fprintf(stderr, "pqc watch: refusing to use feed store registry %s: it is older than the registry version watch last applied (%s) — a rolled-back store; re-run `pqc registry update`, or delete the state directory %s to re-establish a baseline\n", feedState.Version, state.RegistryVersion, stateDir)
+		registry.CompareVersions(activeReg.Version, state.RegistryVersion) < 0 {
+		fmt.Fprintf(stderr, "pqc watch: refusing to use feed store registry %s: it is older than the registry version watch last applied (%s) — a rolled-back store; re-run `pqc registry update`, or delete the state directory %s to re-establish a baseline\n", activeReg.Version, state.RegistryVersion, stateDir)
 		return 1
 	}
 

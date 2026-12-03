@@ -218,6 +218,25 @@ func rewriteStoreHash(t *testing.T, store string) {
 	writeFile(t, filepath.Join(store, "feed-state.json"), string(out))
 }
 
+// rewriteStoreState applies mutate to the store's feed-state.json and writes it back.
+func rewriteStoreState(t *testing.T, store string, mutate func(*registry.FeedState)) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(store, "feed-state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fs registry.FeedState
+	if err := json.Unmarshal(data, &fs); err != nil {
+		t.Fatal(err)
+	}
+	mutate(&fs)
+	out, err := json.MarshalIndent(fs, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(store, "feed-state.json"), string(out))
+}
+
 // writeKeyFile writes a base64 public-key file (the --verify-key /
 // registry.pub form) and returns the path and the key.
 func writeKeyFile(t *testing.T, pub ed25519.PublicKey) string {
@@ -946,6 +965,46 @@ func TestWatchRollbackStoreRefused(t *testing.T) {
 	after := readAlerts(t, dir)
 	if len(after.Alerts) != len(before.Alerts) {
 		t.Errorf("alerts.json changed across the refused rollback: %d -> %d", len(before.Alerts), len(after.Alerts))
+	}
+}
+
+func TestWatchForgedStateVersionRefused(t *testing.T) {
+	// Judge r2 M1 end to end: alert on 2.0.2, then restore a
+	// legitimately-signed 2.0.1 store and edit one string in
+	// feed-state.json — the version — to the anchor ("2.0.2",
+	// stealth) or past it ("9.9.9", loud). The run must refuse
+	// at load — the rollback check reads the signed registry
+	// version now, and LoadStore binds the state to it — never
+	// exit 0 with "no alerts", and the alert record must survive.
+	for _, forged := range []string{"9.9.9", "2.0.2"} {
+		isolateHome(t)
+		scan, dir := seedWatchScan(t)
+		yaml2 := bumpVersion(loadEmbeddedYAML(t), "2.0.2")
+		yaml2 = downgradeEntry(t, yaml2, "ML-KEM-768", "watch", "medium")
+		store2, pub2, _ := writeStore(t, yaml2)
+		key2 := writeKeyFile(t, pub2)
+		code, _, errOut := capture(t, func() int { return runWatch([]string{"--scan", scan, "--store", store2, "--verify-key", key2}) })
+		if code != 1 {
+			t.Fatalf("2.0.2 run exit = %d, want 1 (alert): %s", code, errOut)
+		}
+		before := readAlerts(t, dir)
+		if len(before.Alerts) == 0 {
+			t.Fatal("no alerts recorded for 2.0.2")
+		}
+		// Roll back + forge the state version.
+		yaml1 := loadEmbeddedYAML(t)
+		store1, pub1, _ := writeStore(t, yaml1)
+		key1 := writeKeyFile(t, pub1)
+		rewriteStoreState(t, store1, func(fs *registry.FeedState) { fs.Version = forged })
+		code, _, errOut = capture(t, func() int { return runWatch([]string{"--scan", scan, "--store", store1, "--verify-key", key1}) })
+		if code != 1 {
+			t.Fatalf("forged-version %q run exit = %d, want 1 (refusal)", forged, code)
+		}
+		mustContain(t, errOut, "records version", "forged-version stderr")
+		after := readAlerts(t, dir)
+		if len(after.Alerts) != len(before.Alerts) {
+			t.Errorf("alerts.json changed across the refused forged-version run: %d -> %d", len(before.Alerts), len(after.Alerts))
+		}
 	}
 }
 

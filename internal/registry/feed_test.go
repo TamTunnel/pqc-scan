@@ -722,6 +722,28 @@ func rewriteStateHash(t *testing.T, store string) {
 	}
 }
 
+// rewriteState applies mutate to the store's feed-state.json and writes it back.
+func rewriteState(t *testing.T, store string, mutate func(*FeedState)) {
+	t.Helper()
+	statePath := filepath.Join(store, "feed-state.json")
+	raw, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st FeedState
+	if err := json.Unmarshal(raw, &st); err != nil {
+		t.Fatal(err)
+	}
+	mutate(&st)
+	raw, err = json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(statePath, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestLoadStoreTamperedBytesWithRecomputedHashRefused(t *testing.T) {
 	// M1, the judge's repro: tamper the installed registry bytes
 	// (ALG-A restored from quantum-vulnerable to approved — the
@@ -863,5 +885,93 @@ func TestLoadStoreGapStoreLoads(t *testing.T) {
 	}
 	if reg.Version != "2.0.4" || !st.Gap {
 		t.Errorf("LoadStore(gap store) = version %q gap %v, want 2.0.4 true", reg.Version, st.Gap)
+	}
+}
+
+func TestLoadStoreForgedStateVersionRefused(t *testing.T) {
+	// Judge r2 M1: the rollback checks used to read the version
+	// from feed-state.json, so editing one string defeated them.
+	// LoadStore now binds the state to the signed bytes: a state
+	// version that disagrees with the signed registry version is
+	// a loud refusal, never silent use. Both the loud forgery
+	// ("9.9.9") and the stealth one (exactly the anchor, "2.0.2").
+	for _, forged := range []string{"9.9.9", "2.0.2"} {
+		pub, priv := testKey(t)
+		store := t.TempDir()
+		feed := feedYAML("2.0.1", "2026-10-27", "", "")
+		installOK(t, store, pub, priv, feed)
+		rewriteState(t, store, func(st *FeedState) { st.Version = forged })
+		if _, _, err := LoadStore(store, pub); err == nil || !strings.Contains(err.Error(), "records version") {
+			t.Errorf("LoadStore(state version forged to %q) = %v, want a state-version-binding refusal", forged, err)
+		}
+	}
+}
+
+func TestLoadStoreForgedStateDateRefused(t *testing.T) {
+	// Judge r2 m1: the state's feed date is unauthenticated, so a
+	// forged date reached alert provenance. LoadStore now binds
+	// the state's date to the signed manifest date.
+	pub, priv := testKey(t)
+	store := t.TempDir()
+	feedV1 := feedYAML("2.0.1", "2026-10-27", "", "")
+	feed := feedYAML("2.0.2", "2026-12-03", "2.0.1", hashOf(feedV1))
+	installOK(t, store, pub, priv, feed)
+	rewriteState(t, store, func(st *FeedState) { st.Date = "1999-01-01" })
+	if _, _, err := LoadStore(store, pub); err == nil || !strings.Contains(err.Error(), "records feed date") {
+		t.Errorf("LoadStore(state date forged to 1999-01-01) = %v, want a state-date-binding refusal", err)
+	}
+}
+
+func TestLoadStoreForgedGapRefused(t *testing.T) {
+	// Judge r2 M1 (gap half): the gap flag in feed-state.json is
+	// forgeable, and it used to skip the chain check at load. A
+	// forged gap must not pass LoadStore: the chain check now runs
+	// even for a gap store, and a gap flag must be structurally
+	// consistent with a genuine gap install (it names the strictly
+	// older version it jumped from).
+	pub, priv := testKey(t)
+
+	// (a) A genuine gap store whose GapFrom is erased: refused.
+	store := t.TempDir()
+	feedV1 := feedYAML("2.0.1", "2026-10-27", "", "")
+	installOK(t, store, pub, priv, feedV1)
+	feedV4 := feedYAML("2.0.4", "2026-12-03", "2.0.3", "deadbeef")
+	dir := t.TempDir()
+	feedPath, sigPath := writeFeedPair(t, dir, feedV4, signFeed(t, priv, feedV4))
+	if _, err := InstallFeed(feedPath, sigPath, store, pub, true, nil); err != nil {
+		t.Fatalf("InstallFeed(gap) failed: %v", err)
+	}
+	rewriteState(t, store, func(st *FeedState) { st.GapFrom = "" })
+	if _, _, err := LoadStore(store, pub); err == nil || !strings.Contains(err.Error(), "gap") {
+		t.Errorf("LoadStore(gap store, GapFrom erased) = %v, want a gap refusal", err)
+	}
+
+	// (b) The same gap store claiming it jumped from itself: refused.
+	store2 := t.TempDir()
+	installOK(t, store2, pub, priv, feedV1)
+	dir2 := t.TempDir()
+	feedPath2, sigPath2 := writeFeedPair(t, dir2, feedV4, signFeed(t, priv, feedV4))
+	if _, err := InstallFeed(feedPath2, sigPath2, store2, pub, true, nil); err != nil {
+		t.Fatalf("InstallFeed(gap) failed: %v", err)
+	}
+	rewriteState(t, store2, func(st *FeedState) { st.GapFrom = "2.0.4" })
+	if _, _, err := LoadStore(store2, pub); err == nil || !strings.Contains(err.Error(), "gap") {
+		t.Errorf("LoadStore(gap store, GapFrom == installed version) = %v, want a gap refusal", err)
+	}
+
+	// (c) A chain-broken state hidden behind a forged gap: the
+	// chain check runs even for a gap store, so the forgery is
+	// refused on check 3 — the gap flag buys nothing.
+	store3 := t.TempDir()
+	installOK(t, store3, pub, priv, feedV1)
+	feedV2 := feedYAML("2.0.2", "2026-12-03", "2.0.1", hashOf(feedV1))
+	installOK(t, store3, pub, priv, feedV2)
+	rewriteState(t, store3, func(st *FeedState) {
+		st.PreviousHash = "deadbeef"
+		st.Gap = true
+		st.GapFrom = "2.0.1"
+	})
+	if _, _, err := LoadStore(store3, pub); err == nil || !strings.Contains(err.Error(), "check 3") {
+		t.Errorf("LoadStore(chain-broken state, forged gap) = %v, want a check 3 (hash chain) error", err)
 	}
 }
