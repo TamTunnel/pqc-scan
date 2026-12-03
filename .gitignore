@@ -1,0 +1,8 @@
+# Built binary and build output
+pqc
+/dist/
+# Test artefacts
+*.test
+*.out
+coverage.txt
+coverage.html

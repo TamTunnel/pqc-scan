@@ -1,0 +1,228 @@
+package scanner
+
+import (
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"math/big"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tamtunnel/pqc-scan/internal/model"
+)
+
+// makeCert builds a self-signed cert for key and writes it (PEM or DER)
+// into dir/rel. It returns the PEM bytes for reuse in key tests.
+func makeCert(t *testing.T, dir, rel string, key crypto.Signer, sigAlg x509.SignatureAlgorithm, der bool) []byte {
+	t.Helper()
+	tpl := &x509.Certificate{
+		SerialNumber:       big.NewInt(1),
+		Subject:            pkix.Name{CommonName: "test.example"},
+		Issuer:             pkix.Name{CommonName: "test-ca"},
+		NotBefore:          time.Now().Add(-time.Hour),
+		NotAfter:           time.Now().Add(24 * time.Hour),
+		SignatureAlgorithm: sigAlg,
+	}
+	derBytes, err := x509.CreateCertificate(rand.Reader, tpl, tpl, key.Public(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []byte
+	if der {
+		out = derBytes
+	} else {
+		out = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: derBytes})
+	}
+	writeSeed(t, dir, rel, string(out))
+	return out
+}
+
+func scanCerts(t *testing.T, dir string) []model.Finding {
+	t.Helper()
+	fs, err := ScanCerts(dir)
+	if err != nil {
+		t.Fatalf("ScanCerts(%s): %v", dir, err)
+	}
+	return fs
+}
+
+func mustCertAlgo(t *testing.T, fs []model.Finding, algo, file string) model.Finding {
+	t.Helper()
+	for _, f := range fs {
+		if f.Algorithm == algo && f.File == file {
+			return f
+		}
+	}
+	t.Fatalf("want %s finding in %s, got %+v", algo, file, fs)
+	return model.Finding{}
+}
+
+func TestCertRSA(t *testing.T) {
+	dir := t.TempDir()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	makeCert(t, dir, "rsa.pem", key, x509.SHA256WithRSA, false)
+	fs := scanCerts(t, dir)
+	f := mustCertAlgo(t, fs, "RSA-2048", "rsa.pem")
+	if f.Source != "cert" || f.Role != "signature" {
+		t.Fatalf("finding = %+v", f)
+	}
+	if f.KeySize != 2048 {
+		t.Fatalf("KeySize = %d, want 2048", f.KeySize)
+	}
+	if f.Confidence < 0.9 {
+		t.Fatalf("Confidence = %v, want >= 0.9", f.Confidence)
+	}
+	if !strings.Contains(f.Evidence, "fingerprint=") || !strings.Contains(f.Evidence, "test.example") {
+		t.Fatalf("Evidence must carry fingerprint + subject: %q", f.Evidence)
+	}
+	if strings.Contains(f.Evidence, "PRIVATE KEY") {
+		t.Fatalf("Evidence must never mention key material: %q", f.Evidence)
+	}
+	if len(fs) != 1 {
+		t.Fatalf("want exactly 1 finding, got %+v", fs)
+	}
+}
+
+func TestCertECDSA(t *testing.T) {
+	dir := t.TempDir()
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	makeCert(t, dir, "ec.crt", key, x509.ECDSAWithSHA384, false)
+	fs := scanCerts(t, dir)
+	f := mustCertAlgo(t, fs, "ECDSA-P384", "ec.crt")
+	if f.Curve != "P-384" {
+		t.Fatalf("Curve = %q, want P-384", f.Curve)
+	}
+}
+
+func TestCertEd25519(t *testing.T) {
+	dir := t.TempDir()
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	makeCert(t, dir, "ed.cer", key, x509.PureEd25519, false)
+	mustCertAlgo(t, scanCerts(t, dir), "Ed25519", "ed.cer")
+}
+
+func TestCertDER(t *testing.T) {
+	dir := t.TempDir()
+	key, err := rsa.GenerateKey(rand.Reader, 3072)
+	if err != nil {
+		t.Fatal(err)
+	}
+	makeCert(t, dir, "rsa.der", key, x509.SHA256WithRSA, true)
+	f := mustCertAlgo(t, scanCerts(t, dir), "RSA-3072", "rsa.der")
+	if f.KeySize != 3072 {
+		t.Fatalf("KeySize = %d, want 3072", f.KeySize)
+	}
+}
+
+func TestCertWeakSigHash(t *testing.T) {
+	dir := t.TempDir()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	makeCert(t, dir, "sha1.pem", key, x509.SHA1WithRSA, false)
+	fs := scanCerts(t, dir)
+	mustCertAlgo(t, fs, "RSA-2048", "sha1.pem")
+	mustCertAlgo(t, fs, "SHA-1", "sha1.pem")
+}
+
+func TestPrivateKeyFile(t *testing.T) {
+	dir := t.TempDir()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeSeed(t, dir, "id.key", string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})))
+	fs := scanCerts(t, dir)
+	f := mustCertAlgo(t, fs, "RSA-2048", "id.key")
+	if f.Role != "key-establishment" {
+		t.Fatalf("Role = %q, want key-establishment", f.Role)
+	}
+	if !strings.Contains(f.Evidence, "fingerprint=") {
+		t.Fatalf("Evidence must carry the fingerprint: %q", f.Evidence)
+	}
+	// The evidence must not contain any key bytes: a 64-hex fingerprint
+	// is the longest hex run allowed.
+	for _, field := range strings.Fields(f.Evidence) {
+		if strings.HasPrefix(field, "fingerprint=") && len(field) != len("fingerprint=")+64 {
+			t.Fatalf("fingerprint field malformed: %q", field)
+		}
+	}
+	if len(fs) != 1 {
+		t.Fatalf("want exactly 1 finding, got %+v", fs)
+	}
+}
+
+func TestPrivateKeyEC(t *testing.T) {
+	dir := t.TempDir()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeSeed(t, dir, "ec.key", string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der})))
+	f := mustCertAlgo(t, scanCerts(t, dir), "ECDSA-P256", "ec.key")
+	if f.Curve != "P-256" || f.Role != "signature" {
+		t.Fatalf("finding = %+v", f)
+	}
+}
+
+func TestCertBadFile(t *testing.T) {
+	dir := t.TempDir()
+	writeSeed(t, dir, "junk.pem", "-----BEGIN CERTIFICATE-----\nnot-a-cert\n-----END CERTIFICATE-----\n")
+	writeSeed(t, dir, "junk.key", "this is not a key at all\n")
+	fs := scanCerts(t, dir)
+	if len(fs) != 0 {
+		t.Fatalf("want 0 findings for unparseable files, got %+v", fs)
+	}
+}
+
+func TestCertChainOneFindingPerAlgo(t *testing.T) {
+	dir := t.TempDir()
+	caKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caPEM := makeCert(t, dir, "ca.pem", caKey, x509.SHA256WithRSA, false)
+	// Append a second (leaf) cert to the same file: one file, one
+	// RSA-2048 finding, with a chain note in the evidence.
+	leafPEM := makeCert(t, dir, "leaf.pem", leafKey, x509.SHA256WithRSA, false)
+	_ = leafPEM
+	chain := append(append([]byte{}, caPEM...), leafPEM...)
+	writeSeed(t, dir, "chain.pem", string(chain))
+	fs := scanCerts(t, dir)
+	chainFs := inFile(fs, "chain.pem")
+	if len(chainFs) != 1 || chainFs[0].Algorithm != "RSA-2048" {
+		t.Fatalf("chain.pem findings = %+v, want one RSA-2048", chainFs)
+	}
+	if !strings.Contains(chainFs[0].Evidence, "chain of 2 certificates") {
+		t.Fatalf("Evidence must note the chain: %q", chainFs[0].Evidence)
+	}
+}

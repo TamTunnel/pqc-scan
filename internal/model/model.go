@@ -1,0 +1,137 @@
+// Package model defines the shared types every pqc-scan package uses.
+// FROZEN CONTRACT for Phase 1 (v0.1): subagents must NOT change this file.
+// If a type is missing, add a field only by agreement with the coordinator
+// (i.e. do not silently change it — report the gap in your final report).
+package model
+
+// Finding is one distinct crypto use in one file, or one probe/cert fact.
+// Counting unit (Dec 1 validation): one algorithm+role per file. Import
+// lines count only when they are the sole evidence in that file.
+type Finding struct {
+	ID         string  `json:"id"`        // deterministic: source|algorithm|file|line
+	Source     string  `json:"source"`    // code | cert | probe | manifest
+	Algorithm  string  `json:"algorithm"` // canonical registry ID, see Registry IDs below
+	Role       string  `json:"role"`      // key-establishment | signature | hash | symmetric | random | password-hash
+	File       string  `json:"file,omitempty"`
+	Line       int     `json:"line,omitempty"`
+	Library    string  `json:"library,omitempty"`
+	CallSite   string  `json:"call_site,omitempty"` // symbol / snippet, never secret material
+	KeySize    int     `json:"key_size_bits,omitempty"`
+	Curve      string  `json:"curve,omitempty"`
+	Confidence float64 `json:"confidence"` // 0..1
+	Evidence   string  `json:"evidence,omitempty"`
+	IsTest     bool    `json:"is_test"`
+	Host       string  `json:"host,omitempty"` // probe findings only
+	// Registry-derived, filled by score/plan via registry lookup, not by scanners:
+	Family string `json:"family,omitempty"`
+	Status string `json:"status,omitempty"` // quantum-vulnerable | approved | watch | sound | weak | broken
+}
+
+// Canonical registry IDs scanners MUST emit (exact strings, case-sensitive).
+// RSA-1024, RSA-2048, RSA-3072, RSA-4096, ECDSA-P256, ECDSA-P384, ECDSA-P521,
+// Ed25519, DH, ECDH, X25519, X25519MLKEM768, ML-KEM-512, ML-KEM-768, ML-KEM-1024,
+// ML-DSA-44, ML-DSA-65, ML-DSA-87, SLH-DSA, HQC-128, HQC-192, HQC-256,
+// SHA-256, SHA-384, SHA-512, SHA-1, MD5, DES, 3DES, AES-128-GCM, AES-256-GCM,
+// bcrypt, HMAC-SHA1, HMAC-SHA256, CSPRNG, PRNG-WEAK.
+// Unknown algorithms: emit the closest canonical ID if certain, otherwise
+// emit "UNKNOWN-<name>" and set Confidence < 0.6. Never invent a new canonical ID.
+
+// ProbeResult is one host probed with BOTH offerings.
+type ProbeResult struct {
+	Host             string `json:"host"`
+	HybridFirstGroup string `json:"hybrid_first_group"` // negotiated when hybrid+X25519 both offered
+	HybridOnlyGroup  string `json:"hybrid_only_group"`  // negotiated when only hybrid offered
+	TLSVersion       string `json:"tls_version"`
+	CertSigAlg       string `json:"cert_sig_alg"`
+	HandshakeBytes   int    `json:"handshake_bytes"`
+	Classification   string `json:"classification"` // hybrid | classical | downgrade | downgrade-candidate | tls12 | error
+	Error            string `json:"error,omitempty"`
+}
+
+// Registry is the versioned algorithms.yaml (v2 schema).
+type Registry struct {
+	Version    string           `yaml:"version" json:"version"`
+	Algorithms []AlgorithmEntry `yaml:"algorithms" json:"algorithms"`
+}
+
+type ReplacementCandidate struct {
+	ID     string `yaml:"id" json:"id"`
+	Family string `yaml:"family" json:"family"`
+	Note   string `yaml:"note,omitempty" json:"note,omitempty"`
+}
+
+type AlgorithmEntry struct {
+	ID                    string                 `yaml:"id" json:"id"`
+	Family                string                 `yaml:"family" json:"family"` // structured-lattice | unstructured-lattice | code-based | hash-based | classical | hybrid | symmetric | hash | password-hash | random
+	Assumption            string                 `yaml:"assumption,omitempty" json:"assumption,omitempty"`
+	Standard              string                 `yaml:"standard,omitempty" json:"standard,omitempty"`
+	Status                string                 `yaml:"status" json:"status"`                             // approved | watch | degraded | deprecated | disallowed | quantum-vulnerable | sound | weak | broken
+	Confidence            string                 `yaml:"confidence,omitempty" json:"confidence,omitempty"` // high | medium | low
+	ConfidenceSource      string                 `yaml:"confidence_source,omitempty" json:"confidence_source,omitempty"`
+	ConfidenceDate        string                 `yaml:"confidence_date,omitempty" json:"confidence_date,omitempty"`
+	Role                  []string               `yaml:"role,omitempty" json:"role,omitempty"`
+	DeprecatedAfter       string                 `yaml:"deprecated_after,omitempty" json:"deprecated_after,omitempty"`
+	DisallowedAfter       string                 `yaml:"disallowed_after,omitempty" json:"disallowed_after,omitempty"`
+	ReplacementCandidates []ReplacementCandidate `yaml:"replacement_candidates,omitempty" json:"replacement_candidates,omitempty"`
+	SwapCost              string                 `yaml:"swap_cost,omitempty" json:"swap_cost,omitempty"` // config | code | firmware | hardware | vendor
+	SizeNotes             string                 `yaml:"size_notes,omitempty" json:"size_notes,omitempty"`
+}
+
+// MoscaScore is the per-finding risk. Deadline is always 2030/2035;
+// never a predicted CRQC date.
+type MoscaScore struct {
+	FindingID     string `json:"finding_id"`
+	Risk          string `json:"risk"` // high | medium | low
+	DataLifetimeY int    `json:"data_lifetime_years"`
+	MigrationY    int    `json:"migration_years"`
+	Deadline      string `json:"deadline"`                // 2030 | 2035
+	ResidualRisk  string `json:"residual_risk,omitempty"` // e.g. "low exposure, high replacement uncertainty"
+	Reason        string `json:"reason"`
+}
+
+// AgilityScore is 0-100, deterministic, five printed components.
+type AgilityScore struct {
+	Total               int    `json:"total"`                // 0..100
+	FamilyConcentration int    `json:"family_concentration"` // 0..25
+	HybridCoverage      int    `json:"hybrid_coverage"`      // 0..25
+	FallbackPresence    int    `json:"fallback_presence"`    // 0..20
+	SwapPath            int    `json:"swap_path"`            // 0..20
+	VendorHSMLock       int    `json:"vendor_hsm_lock"`      // 0..10
+	Reason              string `json:"reason"`
+}
+
+// Wave is one migration wave in the plan.
+type Wave struct {
+	Number  int         `json:"number"`
+	Title   string      `json:"title"`
+	Entries []WaveEntry `json:"entries"`
+}
+
+// WaveEntry is one planned action with a swap runbook.
+type WaveEntry struct {
+	FindingID    string `json:"finding_id"`
+	Action       string `json:"action"` // e.g. "migrate KEX to X25519MLKEM768 (hybrid)"
+	ConfigChange string `json:"config_change"`
+	ProbeCommand string `json:"probe_command"`
+	Rollback     string `json:"rollback"`
+	TimeToSwap   string `json:"time_to_swap"` // minutes | days | weeks+
+	Note         string `json:"note,omitempty"`
+}
+
+// Plan is the ranked migration plan.
+type Plan struct {
+	Waves            []Wave `json:"waves"`
+	SingleFamilyFlag bool   `json:"single_family_concentrated"`
+	RegistryVersion  string `json:"registry_version"`
+}
+
+// ScanResult is everything a scan produces, before reporting.
+type ScanResult struct {
+	Root            string        `json:"root"`
+	RegistryVersion string        `json:"registry_version"`
+	Findings        []Finding     `json:"findings"`
+	Probes          []ProbeResult `json:"probes"`
+	Mosca           []MoscaScore  `json:"mosca"`
+	Agility         AgilityScore  `json:"agility"`
+	Plan            Plan          `json:"plan"`
+}

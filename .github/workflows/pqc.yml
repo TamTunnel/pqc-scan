@@ -1,0 +1,54 @@
+# pqc-scan CI: scan the repo and gate PRs on new quantum-vulnerable crypto.
+#
+# This workflow builds the pqc binary from source and runs it. There is
+# no separate GitHub Action wrapper in v0.1: the Action is a thin shell
+# around the binary (build it, run `pqc scan`, run `pqc check`).
+# The binary is read-only: it changes no keys, certificates, code or
+# traffic, and it makes no network requests except `pqc probe` hosts
+# named explicitly (none are named here).
+#
+# Baseline: the checked-in baseline.json is the last reviewed inventory.
+# To adopt this workflow, generate it once with:
+#   go build -o pqc ./cmd/pqc && ./pqc scan . --out ./pqc-out
+#   cp ./pqc-out/scan.json baseline.json
+# and commit baseline.json. `pqc check` then fails the PR if it adds a
+# finding that violates the policy (default: new RSA-*, ECDSA-*, DH-*,
+# Ed25519 or X25519). Removing a finding never fails.
+# To use a custom policy, add a policy.yaml and pass --policy policy.yaml.
+name: pqc
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  pqc:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+
+      - name: Build pqc
+        run: go build -o pqc ./cmd/pqc
+
+      - name: Scan repository
+        run: ./pqc scan . --out ./pqc-out
+
+      - name: Check against baseline
+        # Fails (exit 1) if the PR introduces a new policy-denied finding.
+        run: ./pqc check --baseline baseline.json .
+
+      - name: Upload CBOM and reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: pqc-reports
+          path: |
+            pqc-out/cbom.json
+            pqc-out/report.md
+            pqc-out/report.html
+            pqc-out/board.html

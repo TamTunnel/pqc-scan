@@ -1,0 +1,619 @@
+// Package registry loads the versioned algorithm registry (algorithms.yaml,
+// v2 schema) and provides lookups for the scorer, planner and policy code.
+//
+// The registry is data, not code: scorer/planner/policy must read algorithm
+// properties (status, family, confidence, replacement candidates, swap cost)
+// from here and must never compare against a literal algorithm name in code.
+// A new algorithm, a new confidence level or a new deprecation date is a
+// registry edit plus a test — never a code change.
+//
+// YAML parsing: Go's standard library has no YAML parser and v0.1 adds no
+// third-party dependencies, so this package implements a small strict parser
+// for exactly the YAML subset used by algorithms.yaml:
+//
+//   - top-level "key: value" mappings (keys: version, algorithms only)
+//   - block sequences ("- id: ..." items)
+//   - "key: value" scalars (plain, double-quoted, single-quoted)
+//   - inline flow maps "{id: ..., family: ..., note: ...}"
+//   - inline flow lists "[a, b]"
+//
+// Anything else (tabs, anchors, tags, block scalars, flow maps spanning
+// lines, unknown keys/fields, duplicate keys/ids) is rejected with an error.
+package registry
+
+import (
+	_ "embed"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/tamtunnel/pqc-scan/internal/model"
+)
+
+//go:embed algorithms.yaml
+var algorithmsYAML []byte
+
+// Registry is a loaded, indexed view of a model.Registry. It embeds
+// *model.Registry so Version and Algorithms are accessed directly
+// (reg.Version, reg.Algorithms); pass reg.Registry (or reg.Model()) to
+// functions such as score.Mosca or plan.Build that take a *model.Registry.
+type Registry struct {
+	*model.Registry
+	byID map[string]model.AlgorithmEntry
+}
+
+// Load loads the embedded algorithms.yaml.
+func Load() (*Registry, error) {
+	return LoadFromBytes(algorithmsYAML)
+}
+
+// LoadFromBytes parses registry YAML. It rejects anything outside the
+// supported subset (see package docs) with an error.
+func LoadFromBytes(b []byte) (*Registry, error) {
+	m, err := parseRegistry(b)
+	if err != nil {
+		return nil, err
+	}
+	r := &Registry{Registry: m, byID: make(map[string]model.AlgorithmEntry, len(m.Algorithms))}
+	for _, e := range m.Algorithms {
+		r.byID[e.ID] = e
+	}
+	return r, nil
+}
+
+// Model returns the underlying *model.Registry for APIs that take one
+// (score.Mosca, score.Agility, plan.Build).
+func (r *Registry) Model() *model.Registry {
+	if r == nil {
+		return nil
+	}
+	return r.Registry
+}
+
+// Lookup returns the registry entry for an algorithm ID.
+func (r *Registry) Lookup(id string) (model.AlgorithmEntry, bool) {
+	if r == nil {
+		return model.AlgorithmEntry{}, false
+	}
+	e, ok := r.byID[id]
+	return e, ok
+}
+
+// Lookup is the package-level form for callers holding a *model.Registry.
+func Lookup(reg *model.Registry, id string) (model.AlgorithmEntry, bool) {
+	if reg == nil {
+		return model.AlgorithmEntry{}, false
+	}
+	for _, e := range reg.Algorithms {
+		if e.ID == id {
+			return e, true
+		}
+	}
+	return model.AlgorithmEntry{}, false
+}
+
+// --- strict YAML-subset parser ---
+
+var (
+	allowedTopKeys = map[string]bool{"version": true, "algorithms": true}
+	allowedAlgKeys = map[string]bool{
+		"id": true, "family": true, "assumption": true, "standard": true,
+		"status": true, "confidence": true, "confidence_source": true,
+		"confidence_date": true, "role": true, "deprecated_after": true,
+		"disallowed_after": true, "replacement_candidates": true,
+		"swap_cost": true, "size_notes": true,
+	}
+	allowedReplKeys = map[string]bool{"id": true, "family": true, "note": true}
+	allowedFamilies = map[string]bool{
+		"structured-lattice": true, "unstructured-lattice": true,
+		"code-based": true, "hash-based": true, "classical": true,
+		"hybrid": true, "symmetric": true, "hash": true,
+		"password-hash": true, "random": true,
+	}
+	allowedStatuses = map[string]bool{
+		"approved": true, "watch": true, "degraded": true,
+		"deprecated": true, "disallowed": true, "quantum-vulnerable": true,
+		"sound": true, "weak": true, "broken": true,
+	}
+	allowedConfidences = map[string]bool{"high": true, "medium": true, "low": true}
+	allowedSwapCosts   = map[string]bool{
+		"config": true, "code": true, "firmware": true, "hardware": true, "vendor": true,
+	}
+	allowedRoles = map[string]bool{
+		"key-establishment": true, "signature": true, "hash": true,
+		"symmetric": true, "random": true, "password-hash": true,
+	}
+)
+
+type srcLine struct {
+	indent int
+	text   string // content after indent, trailing comment stripped
+	num    int    // 1-based line number
+}
+
+type parser struct {
+	lines []srcLine
+	pos   int
+}
+
+func parseRegistry(b []byte) (*model.Registry, error) {
+	p, err := newParser(b)
+	if err != nil {
+		return nil, err
+	}
+	reg := &model.Registry{}
+	seenTop := map[string]bool{}
+	for p.pos < len(p.lines) {
+		ln := p.lines[p.pos]
+		if ln.indent != 0 {
+			return nil, fmt.Errorf("line %d: top-level key must start at column 0", ln.num)
+		}
+		key, val, hasVal, err := splitKeyValue(ln.text)
+		if err != nil {
+			return nil, fmt.Errorf("line %d: %w", ln.num, err)
+		}
+		if !allowedTopKeys[key] {
+			return nil, fmt.Errorf("line %d: unknown top-level key %q", ln.num, key)
+		}
+		if seenTop[key] {
+			return nil, fmt.Errorf("line %d: duplicate top-level key %q", ln.num, key)
+		}
+		seenTop[key] = true
+		p.pos++
+		switch key {
+		case "version":
+			if !hasVal {
+				return nil, fmt.Errorf("line %d: version requires a scalar value", ln.num)
+			}
+			v, err := parseScalar(val, ln.num)
+			if err != nil {
+				return nil, err
+			}
+			reg.Version = v
+		case "algorithms":
+			if hasVal {
+				return nil, fmt.Errorf("line %d: algorithms must be a block sequence, not a scalar", ln.num)
+			}
+			algs, err := p.parseAlgorithmList()
+			if err != nil {
+				return nil, err
+			}
+			reg.Algorithms = algs
+		}
+	}
+	if reg.Version == "" {
+		return nil, fmt.Errorf("registry: missing required top-level key \"version\"")
+	}
+	if len(reg.Algorithms) == 0 {
+		return nil, fmt.Errorf("registry: missing or empty required top-level key \"algorithms\"")
+	}
+	seenIDs := map[string]bool{}
+	for _, e := range reg.Algorithms {
+		if seenIDs[e.ID] {
+			return nil, fmt.Errorf("registry: duplicate algorithm id %q", e.ID)
+		}
+		seenIDs[e.ID] = true
+	}
+	// The registry file is the single source of ordering truth, so file
+	// order is preserved as-is (no sorting).
+	return reg, nil
+}
+
+func newParser(b []byte) (*parser, error) {
+	var lines []srcLine
+	for i, raw := range strings.Split(string(b), "\n") {
+		raw = strings.TrimSuffix(raw, "\r")
+		if strings.ContainsRune(raw, '\t') {
+			return nil, fmt.Errorf("line %d: tab indentation is not allowed", i+1)
+		}
+		indent := 0
+		for indent < len(raw) && raw[indent] == ' ' {
+			indent++
+		}
+		text := stripComment(raw[indent:])
+		text = strings.TrimRight(text, " ")
+		if strings.TrimSpace(text) == "" {
+			continue
+		}
+		lines = append(lines, srcLine{indent: indent, text: text, num: i + 1})
+	}
+	return &parser{lines: lines}, nil
+}
+
+// stripComment removes a trailing " #..." comment outside quotes.
+func stripComment(s string) string {
+	inSingle, inDouble := false, false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case inSingle:
+			if c == '\'' {
+				if i+1 < len(s) && s[i+1] == '\'' {
+					i++
+				} else {
+					inSingle = false
+				}
+			}
+		case inDouble:
+			if c == '\\' {
+				i++
+			} else if c == '"' {
+				inDouble = false
+			}
+		case c == '\'':
+			inSingle = true
+		case c == '"':
+			inDouble = true
+		case c == '#' && i > 0 && s[i-1] == ' ':
+			return s[:i]
+		case c == '#' && i == 0:
+			return ""
+		}
+	}
+	return s
+}
+
+// splitKeyValue splits "key: value" or "key:" into key, value, hasValue.
+// It errors on lines without a ": " or trailing ":" separator.
+func splitKeyValue(s string) (key, val string, hasVal bool, err error) {
+	// Find the first ':' that ends the key: followed by space or EOL.
+	for i := 0; i < len(s); i++ {
+		if s[i] == ':' && (i+1 == len(s) || s[i+1] == ' ') {
+			key = strings.TrimSpace(s[:i])
+			if key == "" || strings.ContainsAny(key, " \t\"'{}[],&*!|>%@`") {
+				return "", "", false, fmt.Errorf("invalid key %q", s[:i])
+			}
+			if i+1 == len(s) {
+				return key, "", false, nil
+			}
+			return key, strings.TrimSpace(s[i+2:]), true, nil
+		}
+	}
+	return "", "", false, fmt.Errorf("expected \"key: value\", got %q", s)
+}
+
+// parseScalar parses a plain, double-quoted or single-quoted scalar.
+func parseScalar(s string, lineNum int) (string, error) {
+	if s == "" {
+		return "", fmt.Errorf("line %d: empty scalar value", lineNum)
+	}
+	switch s[0] {
+	case '"':
+		if len(s) < 2 || s[len(s)-1] != '"' {
+			return "", fmt.Errorf("line %d: unterminated double-quoted string %q", lineNum, s)
+		}
+		v, err := strconv.Unquote(s)
+		if err != nil {
+			return "", fmt.Errorf("line %d: invalid double-quoted string %q: %v", lineNum, s, err)
+		}
+		return v, nil
+	case '\'':
+		if len(s) < 2 || s[len(s)-1] != '\'' {
+			return "", fmt.Errorf("line %d: unterminated single-quoted string %q", lineNum, s)
+		}
+		return strings.ReplaceAll(s[1:len(s)-1], "''", "'"), nil
+	case '{', '[', '&', '*', '!', '|', '>', '%', '@', '`':
+		return "", fmt.Errorf("line %d: unsupported scalar construct %q", lineNum, s)
+	default:
+		if strings.Contains(s, ": ") || strings.HasSuffix(s, ":") {
+			return "", fmt.Errorf("line %d: plain scalar %q contains a mapping separator", lineNum, s)
+		}
+		if strings.ContainsAny(s, "{}[]") {
+			return "", fmt.Errorf("line %d: plain scalar %q contains flow characters", lineNum, s)
+		}
+		return s, nil
+	}
+}
+
+// splitFlow splits a comma-separated flow value at depth 0, respecting
+// single/double quotes. It errors on unbalanced quotes or brackets.
+func splitFlow(s string, lineNum int) ([]string, error) {
+	var parts []string
+	depth := 0
+	inSingle, inDouble := false, false
+	start := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case inSingle:
+			if c == '\'' {
+				if i+1 < len(s) && s[i+1] == '\'' {
+					i++
+				} else {
+					inSingle = false
+				}
+			}
+		case inDouble:
+			if c == '\\' {
+				i++
+			} else if c == '"' {
+				inDouble = false
+			}
+		case c == '\'':
+			inSingle = true
+		case c == '"':
+			inDouble = true
+		case c == '{' || c == '[':
+			depth++
+		case c == '}' || c == ']':
+			depth--
+			if depth < 0 {
+				return nil, fmt.Errorf("line %d: unbalanced closing bracket in %q", lineNum, s)
+			}
+		case c == ',' && depth == 0:
+			parts = append(parts, strings.TrimSpace(s[start:i]))
+			start = i + 1
+		}
+	}
+	if inSingle || inDouble {
+		return nil, fmt.Errorf("line %d: unterminated quote in %q", lineNum, s)
+	}
+	if depth != 0 {
+		return nil, fmt.Errorf("line %d: unbalanced brackets in %q", lineNum, s)
+	}
+	parts = append(parts, strings.TrimSpace(s[start:]))
+	return parts, nil
+}
+
+// parseFlowList parses "[a, b, ...]" into scalars.
+func parseFlowList(s string, lineNum int) ([]string, error) {
+	if !strings.HasPrefix(s, "[") || !strings.HasSuffix(s, "]") {
+		return nil, fmt.Errorf("line %d: expected flow list [a, b], got %q", lineNum, s)
+	}
+	inner := strings.TrimSpace(s[1 : len(s)-1])
+	if inner == "" {
+		return []string{}, nil
+	}
+	parts, err := splitFlow(inner, lineNum)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		v, err := parseScalar(p, lineNum)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+// parseFlowMap parses "{k: v, ...}" into key/value pairs.
+func parseFlowMap(s string, lineNum int) (map[string]string, error) {
+	if !strings.HasPrefix(s, "{") || !strings.HasSuffix(s, "}") {
+		return nil, fmt.Errorf("line %d: expected flow map {k: v}, got %q", lineNum, s)
+	}
+	inner := strings.TrimSpace(s[1 : len(s)-1])
+	if inner == "" {
+		return map[string]string{}, nil
+	}
+	parts, err := splitFlow(inner, lineNum)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(parts))
+	for _, p := range parts {
+		k, v, hasVal, err := splitKeyValue(p)
+		if err != nil || !hasVal {
+			return nil, fmt.Errorf("line %d: invalid flow-map entry %q", lineNum, p)
+		}
+		if _, dup := out[k]; dup {
+			return nil, fmt.Errorf("line %d: duplicate key %q in flow map", lineNum, k)
+		}
+		sv, err := parseScalar(v, lineNum)
+		if err != nil {
+			return nil, err
+		}
+		out[k] = sv
+	}
+	return out, nil
+}
+
+// parseAlgorithmList parses the block sequence under "algorithms:".
+func (p *parser) parseAlgorithmList() ([]model.AlgorithmEntry, error) {
+	if p.pos >= len(p.lines) {
+		return nil, fmt.Errorf("algorithms: empty block sequence")
+	}
+	indent := p.lines[p.pos].indent
+	var out []model.AlgorithmEntry
+	for p.pos < len(p.lines) {
+		ln := p.lines[p.pos]
+		if ln.indent != indent || !strings.HasPrefix(ln.text, "- ") {
+			break
+		}
+		entry, err := p.parseAlgorithmEntry(indent)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, entry)
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("algorithms: empty block sequence")
+	}
+	return out, nil
+}
+
+// parseAlgorithmEntry parses one "- id: ..." item and its indented fields.
+func (p *parser) parseAlgorithmEntry(dashIndent int) (model.AlgorithmEntry, error) {
+	ln := p.lines[p.pos]
+	rest := strings.TrimSpace(strings.TrimPrefix(ln.text, "-"))
+	if rest == "" {
+		return model.AlgorithmEntry{}, fmt.Errorf("line %d: list item must start with \"- id: ...\"", ln.num)
+	}
+	key, val, hasVal, err := splitKeyValue(rest)
+	if err != nil || key != "id" || !hasVal {
+		return model.AlgorithmEntry{}, fmt.Errorf("line %d: list item must start with \"- id: ...\"", ln.num)
+	}
+	entry := model.AlgorithmEntry{}
+	id, err := parseScalar(val, ln.num)
+	if err != nil {
+		return model.AlgorithmEntry{}, err
+	}
+	entry.ID = id
+	fieldIndent := dashIndent + 2
+	seen := map[string]bool{"id": true}
+	p.pos++
+	for p.pos < len(p.lines) {
+		fl := p.lines[p.pos]
+		if fl.indent < fieldIndent {
+			break
+		}
+		if fl.indent != fieldIndent {
+			return model.AlgorithmEntry{}, fmt.Errorf("line %d: unexpected indentation %d, expected %d", fl.num, fl.indent, fieldIndent)
+		}
+		fkey, fval, fhas, err := splitKeyValue(fl.text)
+		if err != nil {
+			return model.AlgorithmEntry{}, fmt.Errorf("line %d: %w", fl.num, err)
+		}
+		if !allowedAlgKeys[fkey] {
+			return model.AlgorithmEntry{}, fmt.Errorf("line %d: unknown algorithm field %q", fl.num, fkey)
+		}
+		if seen[fkey] {
+			return model.AlgorithmEntry{}, fmt.Errorf("line %d: duplicate field %q", fl.num, fkey)
+		}
+		seen[fkey] = true
+		p.pos++
+		if err := p.parseAlgorithmField(&entry, fkey, fval, fhas, fl.num, fieldIndent); err != nil {
+			return model.AlgorithmEntry{}, err
+		}
+	}
+	if err := validateEntry(entry); err != nil {
+		return model.AlgorithmEntry{}, err
+	}
+	return entry, nil
+}
+
+func (p *parser) parseAlgorithmField(e *model.AlgorithmEntry, key, val string, hasVal bool, lineNum, fieldIndent int) error {
+	setScalar := func(dst *string) error {
+		if !hasVal {
+			return fmt.Errorf("line %d: field %q requires a scalar value", lineNum, key)
+		}
+		v, err := parseScalar(val, lineNum)
+		if err != nil {
+			return err
+		}
+		*dst = v
+		return nil
+	}
+	switch key {
+	case "family", "assumption", "standard", "status", "confidence",
+		"confidence_source", "confidence_date", "deprecated_after",
+		"disallowed_after", "swap_cost", "size_notes":
+		var dst *string
+		switch key {
+		case "family":
+			dst = &e.Family
+		case "assumption":
+			dst = &e.Assumption
+		case "standard":
+			dst = &e.Standard
+		case "status":
+			dst = &e.Status
+		case "confidence":
+			dst = &e.Confidence
+		case "confidence_source":
+			dst = &e.ConfidenceSource
+		case "confidence_date":
+			dst = &e.ConfidenceDate
+		case "deprecated_after":
+			dst = &e.DeprecatedAfter
+		case "disallowed_after":
+			dst = &e.DisallowedAfter
+		case "swap_cost":
+			dst = &e.SwapCost
+		case "size_notes":
+			dst = &e.SizeNotes
+		}
+		return setScalar(dst)
+	case "role":
+		if !hasVal {
+			return fmt.Errorf("line %d: field \"role\" requires an inline list [a, b]", lineNum)
+		}
+		roles, err := parseFlowList(val, lineNum)
+		if err != nil {
+			return err
+		}
+		e.Role = roles
+		return nil
+	case "replacement_candidates":
+		if hasVal {
+			return fmt.Errorf("line %d: replacement_candidates must be a block sequence, not a scalar", lineNum)
+		}
+		cands, err := p.parseReplacementList(fieldIndent + 2)
+		if err != nil {
+			return err
+		}
+		e.ReplacementCandidates = cands
+		return nil
+	default:
+		return fmt.Errorf("line %d: unhandled field %q", lineNum, key)
+	}
+}
+
+// parseReplacementList parses the block sequence of "- {id: ..., ...}" items.
+func (p *parser) parseReplacementList(indent int) ([]model.ReplacementCandidate, error) {
+	var out []model.ReplacementCandidate
+	for p.pos < len(p.lines) {
+		ln := p.lines[p.pos]
+		if ln.indent != indent || !strings.HasPrefix(ln.text, "- ") {
+			break
+		}
+		rest := strings.TrimSpace(strings.TrimPrefix(ln.text, "-"))
+		m, err := parseFlowMap(rest, ln.num)
+		if err != nil {
+			return nil, err
+		}
+		for k := range m {
+			if !allowedReplKeys[k] {
+				return nil, fmt.Errorf("line %d: unknown replacement-candidate field %q", ln.num, k)
+			}
+		}
+		c := model.ReplacementCandidate{ID: m["id"], Family: m["family"], Note: m["note"]}
+		if c.ID == "" {
+			return nil, fmt.Errorf("line %d: replacement candidate requires an id", ln.num)
+		}
+		if c.Family == "" {
+			return nil, fmt.Errorf("line %d: replacement candidate %q requires a family", ln.num, c.ID)
+		}
+		if !allowedFamilies[c.Family] {
+			return nil, fmt.Errorf("line %d: replacement candidate %q has unknown family %q", ln.num, c.ID, c.Family)
+		}
+		out = append(out, c)
+		p.pos++
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("replacement_candidates: empty block sequence")
+	}
+	return out, nil
+}
+
+func validateEntry(e model.AlgorithmEntry) error {
+	if e.ID == "" {
+		return fmt.Errorf("algorithm entry missing required field \"id\"")
+	}
+	if e.Family == "" {
+		return fmt.Errorf("algorithm %q missing required field \"family\"", e.ID)
+	}
+	if !allowedFamilies[e.Family] {
+		return fmt.Errorf("algorithm %q has unknown family %q", e.ID, e.Family)
+	}
+	if e.Status == "" {
+		return fmt.Errorf("algorithm %q missing required field \"status\"", e.ID)
+	}
+	if !allowedStatuses[e.Status] {
+		return fmt.Errorf("algorithm %q has unknown status %q", e.ID, e.Status)
+	}
+	if e.Confidence != "" && !allowedConfidences[e.Confidence] {
+		return fmt.Errorf("algorithm %q has unknown confidence %q", e.ID, e.Confidence)
+	}
+	if e.SwapCost != "" && !allowedSwapCosts[e.SwapCost] {
+		return fmt.Errorf("algorithm %q has unknown swap_cost %q", e.ID, e.SwapCost)
+	}
+	for _, r := range e.Role {
+		if !allowedRoles[r] {
+			return fmt.Errorf("algorithm %q has unknown role %q", e.ID, r)
+		}
+	}
+	return nil
+}
