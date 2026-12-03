@@ -202,24 +202,44 @@ registry version to the current version has been checked against
 signed material; anything that cannot be verified is disclosed
 loudly, and the safe default is to re-alert (or refuse), never to
 stay silent. A residual that can produce a silent "no alerts" is
-a bug, not a residual.
-Residuals, stated plainly: (a) an explicit `--registry` file is not
-a feed, so the `previous_hash` binding does not apply to a registry
-recorded from one — but when the active registry comes from the
-signed store the cross-check above re-derives the transition from
-signed material and re-raises what it warranted, so the recorded
-diff is never the sole basis for "no alerts" (when the active
-registry is itself an explicit file or the embedded registry there
-is no signed anchor to cross-check against, so the recorded diff
-stands on its own — a documented limitation, not a silence path);
+a bug, not a residual. That rule is why an unverifiable prefix is
+not a warning alone: when the scan predates the previous feed, only
+the most recent step of the transition can be verified from signed
+material, and the unchecked prefix step is raised as a first-class
+**verification-gap** alert (exit 1, in `alerts.json`, severity
+Action) — it repeats on every run until the user re-scans under the
+current registry or deletes the state, and it states whether the
+unchecked span has any alert on record in the alert history, so the
+honest case (the weakening was already raised) is distinguishable
+from the forged case (it never was). A warning alone could not do
+that: its text is identical in both cases, and an exit-code-only
+pipeline never reads it. The honest lagging-scan flow therefore
+exits 1 with the gap alert until re-scanned — the verified suffix
+is still reported alongside it, but a clean suffix never launders
+an unchecked prefix into a bare "no alerts".
+Residuals, stated plainly: (a) the `previous_hash` binding applies
+whenever the active feed names the recorded version as its
+predecessor, whatever the recorded source — an explicit `--registry`
+file pointing at the feed file itself is the previous feed's bytes,
+so it binds; when the recorded bytes do not hash to
+`previous_hash`, the cross-check above remains the backstop
+(re-deriving the transition from signed material and re-raising
+what it warranted), and a mismatch refuses loudly only for a
+feed-recorded source (when the active registry is itself an
+explicit file or the embedded registry there is no signed anchor
+to cross-check against, so the recorded diff stands on its own — a
+documented limitation, not a silence path);
 (b) when the scan predates the previous feed, only the most recent
 step of the transition is verified from signed material — a
 downgrade in the unverified prefix (between the scan's version and
 the previous feed) cannot be checked, because only the previous
-feed's hash, not its bytes, survives — so the run warns loudly
-naming the unchecked prefix step, and the "no alerts" output is
-scoped to the verified step: it does not claim the prefix was
-checked (re-scan under the current registry to fully verify);
+feed's hash, not its bytes, survives — so the run raises the
+verification-gap alert above (exit 1, in `alerts.json`, persistent
+until re-scan or state deletion), naming the unchecked prefix step
+and whether any alert is on record for it, and the "no alerts"
+output for the verified suffix is printed alongside it, never as a
+bare "no alerts" for the whole transition (re-scan under the
+current registry to fully verify);
 (c) when the scan was re-scored past the recorded transition, the
 old registry is no longer available from signed material, so a
 history/`alerts.json` mismatch on that version warns loudly rather
@@ -273,7 +293,11 @@ and outside CI; signing is a manual maintainer step
 status demotion on an algorithm the inventory uses or the plan
 recommends; a family-level weakening (every entry of a family moving
 down — one event, not N); an agility drop of 5 points or more; a
-replacement candidate the plan relies on being removed or demoted.
+replacement candidate the plan relies on being removed or demoted; a
+verification gap (the recorded transition could not be fully
+verified from signed material — the unchecked prefix step is
+reported as a persistent Action alert until re-scan or state
+deletion, stating whether any alert is on record for it).
 Noise, never an alert: note-text edits, a new algorithm nothing uses,
 a confidence *increase*, a status improvement. The diff is semantic,
 not textual — a reformatted YAML with identical semantics produces

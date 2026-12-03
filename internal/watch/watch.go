@@ -51,6 +51,19 @@ const (
 	AlertReplacementDemotion  = "replacement-demotion"
 	AlertReplacementRemoved   = "replacement-removed"
 	AlertFeedVerificationFail = "feed-verification-failed"
+	// AlertVerificationGap is a first-class alert for an unverified
+	// transition prefix (P1, judge r5): the recorded transition
+	// from the stored scan's registry version to the active
+	// registry could only be partially verified from signed
+	// material, so the run cannot confirm no weakening occurred
+	// in the unchecked step. It is a persistent condition, not a
+	// one-time event: it repeats every run until the user
+	// re-scans under the current registry or deletes the state,
+	// and it clears only then. It carries no affected algorithms
+	// — the weakening, if any, is in the unchecked step and is
+	// unknown — and its Detail names the unchecked span and
+	// whether any alert is on record in the history for it.
+	AlertVerificationGap = "verification-gap"
 )
 
 // MoscaMove is one finding whose Mosca risk moved between the old and
@@ -93,12 +106,19 @@ type Alert struct {
 	// Detail is the decided change's one-line description (e.g.
 	// "confidence high -> medium; status approved -> watch"),
 	// set by DecideAlerts from the RegistryChange that produced
-	// the alert. It is not serialized (json:"-"): it is a
-	// rendering aid for stdout, so a re-raised alert prints its
-	// real description even when the diff being printed is a
-	// different, empty one (m2, review r6). Agility-drop alerts
-	// leave it empty — their detail is the agility numbers.
-	Detail string `json:"-"`
+	// the alert. It is serialized (json:"detail", omitted when
+	// empty) so the artifact carries the human-readable
+	// description, not just the structured fields: a reader of
+	// alerts.json alone must be able to tell what moved — in
+	// particular a verification-gap alert's Detail states
+	// whether the unchecked span has any alert on record,
+	// which is what distinguishes the honest case from the
+	// forged one, and that distinction must survive in the
+	// artifact, not only on stdout. A re-raised alert prints
+	// its real description even when the diff being printed is
+	// a different, empty one (m2, review r6). Agility-drop
+	// alerts leave it empty — their detail is the agility numbers.
+	Detail string `json:"detail,omitempty"`
 }
 
 // NewAlert builds an alert, refusing (with an error) any alert that
@@ -198,11 +218,14 @@ type AgilityComponents struct {
 // from — "store" (a signed feed installed in the feed store),
 // "registry" (an explicit --registry file), or "embedded" (the
 // registry compiled into the binary). The PreviousHash binding on
-// the recorded registry (judge r4 M1) applies only when the
-// recorded registry came from a signed feed: an explicit --registry
-// file is not a feed, so its bytes cannot be expected to hash to a
-// feed's previous_hash. Older states predate the field (""), which
-// is treated as "store" — fail-closed, since a recorded registry
+// the recorded registry (judge r4 M1) is attempted whenever the
+// active feed names the recorded version as its predecessor: a
+// match binds whatever the source — an explicit --registry file
+// pointing at the feed file itself is the previous feed's bytes
+// (m2, judge r5) — and a mismatch refuses loudly only for a
+// feed-recorded source, since an explicit file's bytes need not
+// be the feed's. Older states predate the field (""), which is
+// treated as "store" — fail-closed, since a recorded registry
 // from a feed is the common case.
 type WatchState struct {
 	RegistryVersion    string              `json:"registry_version"`
