@@ -14,7 +14,7 @@ import (
 
 // --- fixtures ---
 
-// loadBaselineScan reads the committed baseline.json (38 findings,
+// loadBaselineScan reads the committed baseline.json (39 findings,
 // registry 2.0.1, agility 40) into a ScanResult plus its raw bytes.
 func loadBaselineScan(t *testing.T) (model.ScanResult, []byte) {
 	t.Helper()
@@ -196,8 +196,8 @@ func TestRescoreDowngradeFlipsSignatures(t *testing.T) {
 	if result.RegistryVersion != "2.0.2" {
 		t.Errorf("RegistryVersion = %q, want 2.0.2", result.RegistryVersion)
 	}
-	if len(result.Findings) != 38 {
-		t.Errorf("findings = %d, want 38 (rescore re-scores, it does not re-scan)", len(result.Findings))
+	if len(result.Findings) != 39 {
+		t.Errorf("findings = %d, want 39 (rescore re-scores, it does not re-scan)", len(result.Findings))
 	}
 	// Signature wave: pure ML-DSA-65/87 actions flip to composite/dual.
 	sig := waveByNumber(t, result, 2)
