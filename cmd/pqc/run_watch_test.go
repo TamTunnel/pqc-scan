@@ -122,7 +122,7 @@ func writeFile(t *testing.T, path, content string) {
 	}
 }
 
-// seedWatchScan copies the committed baseline.json (38 findings,
+// seedWatchScan copies the committed baseline.json (39 findings,
 // registry 2.0.1, agility 40) into a temp dir as scan.json and
 // returns the scan path and dir.
 func seedWatchScan(t *testing.T) (scanPath, dir string) {
