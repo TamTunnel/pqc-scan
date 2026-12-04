@@ -72,10 +72,25 @@
       "library": "crypto/ed25519",
       "call_site": "ed25519.PublicKey",
       "confidence": 0.9,
-      "evidence": "line 41: import crypto/ed25519 (import only); line 134: ed25519.PublicKey",
+      "evidence": "line 41: import crypto/ed25519 (import only); line 138: ed25519.PublicKey",
       "is_test": false,
       "family": "classical",
       "status": "quantum-vulnerable"
+    },
+    {
+      "id": "code|SHA-256|cmd/pqc/run_watch.go|42",
+      "source": "code",
+      "algorithm": "SHA-256",
+      "role": "hash",
+      "file": "cmd/pqc/run_watch.go",
+      "line": 42,
+      "library": "crypto/sha256",
+      "call_site": "sha256.Sum256",
+      "confidence": 0.9,
+      "evidence": "line 42: import crypto/sha256 (import only); line 1069: sha256.Sum256",
+      "is_test": false,
+      "family": "hash",
+      "status": "sound"
     },
     {
       "id": "code|Ed25519|cmd/pqc/run_watch_test.go|4",
@@ -87,7 +102,7 @@
       "library": "crypto/ed25519",
       "call_site": "ed25519.PublicKey",
       "confidence": 0.9,
-      "evidence": "line 4: import crypto/ed25519 (import only); line 177: ed25519.PublicKey; line 177: ed25519.PrivateKey; line 179: ed25519.GenerateKey; line 187: ed25519.Sign; line 242: ed25519.PublicKey; line 731: ed25519.Sign",
+      "evidence": "line 4: import crypto/ed25519 (import only); line 180: ed25519.PublicKey; line 180: ed25519.PrivateKey; line 182: ed25519.GenerateKey; line 190: ed25519.Sign; line 204: ed25519.PublicKey; line 204: ed25519.PrivateKey; line 210: ed25519.Sign; line 222: ed25519.PublicKey; line 222: ed25519.PrivateKey; line 228: ed25519.Sign; line 370: ed25519.PublicKey; +18 more lines",
       "is_test": true,
       "family": "classical",
       "status": "quantum-vulnerable"
@@ -102,7 +117,7 @@
       "library": "crypto/sha256",
       "call_site": "sha256.Sum256",
       "confidence": 0.9,
-      "evidence": "line 6: import crypto/sha256 (import only); line 212: sha256.Sum256",
+      "evidence": "line 6: import crypto/sha256 (import only); line 281: sha256.Sum256; line 364: sha256.Sum256",
       "is_test": true,
       "family": "hash",
       "status": "sound"
@@ -619,6 +634,14 @@
       "reason": "data lifetime 10y + migration 3y: data must stay safe until 2039, past the 2035 disallowance deadline (IR 8547)"
     },
     {
+      "finding_id": "code|SHA-256|cmd/pqc/run_watch.go|42",
+      "risk": "low",
+      "data_lifetime_years": 10,
+      "migration_years": 3,
+      "deadline": "2030",
+      "reason": "SHA-256 has registry status \"sound\" — no quantum-vulnerable exposure"
+    },
+    {
       "finding_id": "code|Ed25519|cmd/pqc/run_watch_test.go|4",
       "risk": "high",
       "data_lifetime_years": 10,
@@ -890,7 +913,7 @@
     "fallback_presence": 20,
     "swap_path": 20,
     "vendor_hsm_lock": 10,
-    "reason": "family_concentration 0/25: KEX 100% on one family (hybrid); hybrid_coverage 0/25: no probe data — hybrid coverage unknown; fallback_presence 20/20: a hybrid algorithm is present alongside a classical fallback in the same role; swap_path 20/20: swap cost across 38 finding(s): 1 code, 37 config; vendor_hsm_lock 10/10: no vendor/HSM-locked findings; total capped at 40: quantum-vulnerable findings are present"
+    "reason": "family_concentration 0/25: KEX 100% on one family (hybrid); hybrid_coverage 0/25: no probe data — hybrid coverage unknown; fallback_presence 20/20: a hybrid algorithm is present alongside a classical fallback in the same role; swap_path 20/20: swap cost across 39 finding(s): 1 code, 38 config; vendor_hsm_lock 10/10: no vendor/HSM-locked findings; total capped at 40: quantum-vulnerable findings are present"
   },
   "plan": {
     "waves": [
@@ -1210,7 +1233,7 @@
   "skipped_dirs": [
     {
       "dir": ".git",
-      "files": 260
+      "files": 400
     }
   ]
 }
