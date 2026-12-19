@@ -80,7 +80,11 @@ certificates, code or traffic. In minutes it produces:
   public host tested so far rejects a hybrid-only offer (server
   policy), so hybrid support cannot be verified and the probe says so
   instead of claiming a proven downgrade. A proven downgrade needs a
-  successful hybrid-only handshake; see residual risks.
+  successful hybrid-only handshake; see residual risks. The same
+  handshake's certificate chain is checked too (v1.2): a CA
+  certificate above the leaf whose key is ECDSA P-256 is flagged by
+  name with its break date — Chrome rejects such chains from
+  March 15, 2027 (see "The CA chain check" below).
 - **CI gating** (`pqc check` / `pqc diff`) — fail a pull request that
   introduces a new quantum-vulnerable algorithm versus a baseline.
   The default deny list is public-key algorithms only (RSA-*,
@@ -390,6 +394,8 @@ status demotion on an algorithm the inventory uses or the plan
 recommends; a family-level weakening (every entry of a family moving
 down — one event, not N); an agility drop of 5 points or more; a
 replacement candidate the plan relies on being removed or demoted; a
+CA-distrust date newly applying to a probed host's certificate chain
+(v1.2, below); a
 verification gap (the recorded transition could not be fully
 verified from signed material — the unchecked prefix step is
 reported as a persistent Action alert until re-scan or state
@@ -401,9 +407,11 @@ no alert. Alerts are de-duplicated once per (registry version,
 affected set), and carry two severities: **Advisory** (confidence
 drop or `watch` status, agility drop 5–14: "re-plan, no emergency")
 and **Action** (status `degraded`/`deprecated`/`disallowed`, family
-weakening, agility drop ≥ 15: "the plan's destination just moved").
-Every alert cites its registry version, confidence source,
-confidence date, and feed date. The "no alerts" output always prints
+weakening, agility drop ≥ 15, CA distrust: "the plan's destination
+just moved").
+Every alert cites its registry version, source, date, and feed date
+(for a CA-distrust alert the source is the distrust announcement,
+not a confidence source). The "no alerts" output always prints
 the registry version and date checked — never a bare "OK".
 
 **The feed is only as fresh as the maintainer.** The maintainer
@@ -413,6 +421,103 @@ version and date it checked against, so staleness is visible, not
 hidden. A human maintainer reads the external world (NIST, CIRG,
 papers, CVEs) and turns it into registry edits; the tool never
 auto-ingests prose and never parses the news.
+
+## The CA chain check — Chrome's P-256 CA distrust (v1.2)
+
+On December 3, 2026, the Chrome Root Program announced that from
+**March 15, 2027** Chrome rejects any TLS certificate whose chain to
+a Chrome Root Store root includes an ECDSA P-256 CA key — root,
+intermediate, or cross-certificate. The leaf (subscriber) key is
+explicitly unaffected: a P-256 leaf is fine, a P-256 CA above it is
+not. There is no grandfathering, and the trap is already set:
+90-day certificates issued from P-256 CAs on or after December 15,
+2026 are still valid on March 15, 2027 — and break in Chrome that
+day. By Chrome's own count, roughly 330 subordinate CAs and 3 roots
+are affected. A host
+can negotiate hybrid key exchange, present a P-256 leaf, probe
+completely clean on every pre-v1.2 check — and still break.
+
+So the probe now walks the CA certificates above the leaf in the
+same handshake and records a chain verdict per host. Presented
+certificates are judged by issuer linkage (signature-verified,
+leaf upward), not position: a stray presented P-256 CA that issues
+nothing in the chain is recorded as evidence and noted, not
+flagged — Chrome cannot build a path through it for this host. If
+the handshake itself fails certificate verification (expired
+intermediate, missing intermediates, private PKI), the presented
+certificates from that same handshake still get a verdict; the
+classification stays `error`, the verification failure stays in the
+error field, and the verdict is labeled presented-only — it can
+flag a presented P-256 CA, never claim clean, and the Chrome
+wording is qualified ("if the CA is in Chrome's root store"). No
+second, unverified handshake is ever made; verification is always
+full.
+
+- **`p256-ca`** — a CA certificate on the issuer-linked presented
+  chain, or on every verified path, uses an ECDSA P-256 key. The
+  offending CA subject(s) are named, with the distrust date from
+  the registry: `ca-chain: p256-ca — CN=WE1,O=Google Trust Services
+  (ECDSA P-256 CA; Chrome rejects such chains from 2027-03-15)`. A
+  presented P-256 intermediate flags even when a clean alternate
+  verified path exists (Chrome's path building starts from what the
+  server presents; the alternate path is noted, not assumed). An
+  expired-but-presented intermediate flags the same way, with its
+  expiry recorded.
+- **`clean`** — a complete path to a root was seen and no CA on it
+  uses P-256. RSA, P-384, P-521 and Ed25519 CA keys are clean; so
+  is a P-256 leaf under a clean chain. A dirty alternate verified
+  path (cross-signed root), when one exists, is named in the note —
+  clean is never silent about seen P-256 evidence.
+- **`unverified`** — the chain above the leaf was not fully seen
+  (the server presented no intermediates, the presented certs do
+  not link to a root, or no verified path is available). Never
+  reported as clean: P-256 roots exist in the Chrome Root Store,
+  so an unseen root is an unknown, not a pass.
+
+The verdict and the CA evidence (subject, issuer, key algorithm, CA
+flag, expiry per certificate) are stored in `scan.json`, shown in
+the report's probe table and exposure sentence, and recorded on the
+CBOM probe component. The date itself is registry data, not a
+constant in code: registry 2.0.2 gives ECDSA-P256 a
+`ca_distrust_after: 2027-03-15` entry with its source and
+announcement date (a distrust date without provenance is refused at
+load, like a sourceless confidence). The signed feed
+`registry-2.0.2.yaml` in this repo carries the same registry,
+hash-chained to 2.0.1. Note that a pre-v1.2 binary refuses that feed
+at check 4 — its strict parser does not know the `ca_distrust_*`
+fields — and keeps its old registry. That refusal is the fail-safe
+working as designed; upgrade the binary to use the feed.
+
+`pqc watch` treats the distrust date as alertable: when a registry
+entry gains a `ca_distrust_after` date (or the date moves earlier)
+and the stored scan's probed hosts chain through a CA using that
+algorithm, watch raises an **Action** `ca-distrust` alert naming the
+hosts, the CA subjects, and the date, citing the distrust
+announcement as its source. The fix is not a post-quantum migration
+— it is re-issuing under a non-P-256 CA before the date — so no
+migration finding is emitted for it, and the `pqc check`/`diff` CI
+gates and the agility score do not cover chain distrust: a gated
+pipeline can stay green while a probed host is dated to break, so
+gate on probe/report/watch output if that matters to you. One
+reachability limit to be plain about: for the 2027-03-15 date
+itself, the evidence and the date arrive in the same release —
+pre-v1.2 scans carry no chain evidence, and v1.2 scans already
+carry registry 2.0.2 — so on the default embedded-registry path the
+exposure surfaces at probe/scan/report time and watch stays silent;
+the watch alert fires when a distrust date arrives via a feed
+update *after* chain evidence was recorded (feed-store users, and
+future distrust entries or date moves — evidence records every CA
+key algorithm, so a future P-384 distrust would alert the same
+way). Watch prints a re-probe hint when the stored scan predates
+chain evidence. Note the scan-time flag itself is P-256-specific
+(it is Chrome's check); the registry date, stamping and watch alert
+are generic over algorithms. Honest limits: the verdict covers the
+presented chain and the paths this machine verified against the
+system root store, not the Chrome Root Store, so cross-signed
+paths Chrome might build differently and locally trusted private
+PKIs (out of Chrome's scope) cannot be decided from here; and watch
+is diff-driven — it alerts when the date enters the registry, not
+on a countdown as the date approaches.
 
 ## Quick start
 
@@ -426,7 +531,8 @@ go build -o pqc ./cmd/pqc
 # Scan your own machine with the same scanners
 ./pqc scan --personal --out ./pqc-out
 
-# Probe hosts (hybrid-first AND hybrid-only handshakes)
+# Probe hosts (hybrid-first AND hybrid-only handshakes, plus the
+# CA chain check: P-256 CA keys break in Chrome 2027-03-15)
 ./pqc probe example.com cloudflare.com
 
 # CI: save a baseline once, then gate PRs
@@ -543,13 +649,16 @@ assurance. Two rules keep the gate honest:
 
 ```
 pqc (Go CLI, single static binary, stdlib only)
-├── cmd/pqc — scan | probe | check | diff | report | version
+├── cmd/pqc — scan | probe | check | diff | report | registry | rescore | watch | version
 ├── internal/scanner — code scanner (Go, Python, JS/TS), cert/key scanner, manifest scanner
-├── internal/probe — live TLS probe, both-offerings test (hybrid-first + hybrid-only)
+├── internal/probe — live TLS probe, both-offerings test (hybrid-first + hybrid-only),
+│   CA chain check (ECDSA P-256 CA keys, Chrome distrust 2027-03-15)
 ├── internal/registry — versioned algorithms registry (algorithms.yaml, v2 schema:
 │   family, assumption, confidence + source + date, lifecycle status,
-│   ordered replacement candidates, swap cost). Scorer, planner and
-│   policy read the registry; they never hardcode an algorithm name.
+│   ordered replacement candidates, swap cost, CA-distrust dates). Scorer,
+│   planner and policy read the registry; they never hardcode an algorithm name.
+├── internal/watch — one-shot watch: semantic registry diff, alert decision,
+│   signed-feed store verification, alert/state artifacts
 ├── internal/score — Mosca scorer (deadline always 2030/2035, never a
 │   predicted quantum-computer date) + agility scorer (pure function)
 ├── internal/plan — wave planner with a swap runbook per wave
@@ -593,6 +702,16 @@ picking classical when both are offered — but on every one the
 hybrid-only handshake failed, so they are reported as
 downgrade-candidates, not proven downgrades (see residual risks).
 `pqc probe` records both negotiated groups.
+
+**My certificate is P-256 — do I break in Chrome in March 2027?**
+Only if a *CA* above your leaf uses a P-256 key. Chrome's distrust
+(announced December 3, 2026, effective March 15, 2027) covers root,
+intermediate and cross-certificate CA keys; subscriber keys are
+unaffected. `pqc probe your-host` answers it directly: `ca-chain:
+p256-ca` names the offending CA, `clean` means a complete P-256-free
+path was seen, and `unverified` means the chain was not fully seen —
+fix the server's presented chain (send the intermediates) and probe
+again rather than assuming clean.
 
 **RSA-2048 is broken now, right?** No. RSA-2048 is **not** broken: no
 2048-bit key has been factored (largest public factor: RSA-896, Sept

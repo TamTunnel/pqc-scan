@@ -32,6 +32,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/tamtunnel/pqc-scan/internal/model"
 )
@@ -156,6 +157,8 @@ var (
 		"confidence_date": true, "role": true, "deprecated_after": true,
 		"disallowed_after": true, "replacement_candidates": true,
 		"swap_cost": true, "size_notes": true,
+		"ca_distrust_after": true, "ca_distrust_source": true,
+		"ca_distrust_announced": true,
 	}
 	allowedReplKeys = map[string]bool{"id": true, "family": true, "note": true}
 	allowedFamilies = map[string]bool{
@@ -652,7 +655,8 @@ func (p *parser) parseAlgorithmField(e *model.AlgorithmEntry, key, val string, h
 	switch key {
 	case "family", "assumption", "standard", "status", "confidence",
 		"confidence_source", "confidence_date", "deprecated_after",
-		"disallowed_after", "swap_cost", "size_notes":
+		"disallowed_after", "swap_cost", "size_notes",
+		"ca_distrust_after", "ca_distrust_source", "ca_distrust_announced":
 		var dst *string
 		switch key {
 		case "family":
@@ -677,6 +681,12 @@ func (p *parser) parseAlgorithmField(e *model.AlgorithmEntry, key, val string, h
 			dst = &e.SwapCost
 		case "size_notes":
 			dst = &e.SizeNotes
+		case "ca_distrust_after":
+			dst = &e.CADistrustAfter
+		case "ca_distrust_source":
+			dst = &e.CADistrustSource
+		case "ca_distrust_announced":
+			dst = &e.CADistrustAnnounced
 		}
 		return setScalar(dst)
 	case "role":
@@ -769,6 +779,30 @@ func validateEntry(e model.AlgorithmEntry) error {
 	// not only to signed feeds.
 	if e.Confidence != "" && (e.ConfidenceSource == "" || e.ConfidenceDate == "") {
 		return fmt.Errorf("algorithm %q has confidence %q but no confidence_source or confidence_date", e.ID, e.Confidence)
+	}
+	// A CA-distrust date without provenance is the same failure
+	// shape (v1.2): watch alerts cite the distrust source and
+	// announcement date, so ca_distrust_after requires both, and
+	// both dates must be real YYYY-MM-DD dates. Provenance without
+	// a date is refused too — it would be dead data that looks
+	// like evidence.
+	if e.CADistrustAfter != "" {
+		if strings.TrimSpace(e.CADistrustSource) == "" || e.CADistrustAnnounced == "" {
+			return fmt.Errorf("algorithm %q has ca_distrust_after %q but no ca_distrust_source or ca_distrust_announced", e.ID, e.CADistrustAfter)
+		}
+		for _, d := range []struct{ field, value string }{
+			{"ca_distrust_after", e.CADistrustAfter},
+			{"ca_distrust_announced", e.CADistrustAnnounced},
+		} {
+			if _, err := time.Parse("2006-01-02", d.value); err != nil {
+				return fmt.Errorf("algorithm %q has %s %q, want a YYYY-MM-DD date", e.ID, d.field, d.value)
+			}
+		}
+		if e.CADistrustAnnounced > e.CADistrustAfter {
+			return fmt.Errorf("algorithm %q has ca_distrust_announced %q after ca_distrust_after %q", e.ID, e.CADistrustAnnounced, e.CADistrustAfter)
+		}
+	} else if e.CADistrustSource != "" || e.CADistrustAnnounced != "" {
+		return fmt.Errorf("algorithm %q has ca_distrust_source/ca_distrust_announced but no ca_distrust_after", e.ID)
 	}
 	if e.SwapCost != "" && !allowedSwapCosts[e.SwapCost] {
 		return fmt.Errorf("algorithm %q has unknown swap_cost %q", e.ID, e.SwapCost)

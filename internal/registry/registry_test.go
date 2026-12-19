@@ -10,14 +10,30 @@ func TestLoadRealRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load() failed: %v", err)
 	}
-	if reg.Version != "2.0.1" {
-		t.Fatalf("Version = %q, want %q", reg.Version, "2.0.1")
+	if reg.Version != "2.0.2" {
+		t.Fatalf("Version = %q, want %q", reg.Version, "2.0.2")
 	}
 	if reg.Model() == nil {
 		t.Fatal("Model() returned nil")
 	}
 	if len(reg.Algorithms) != 43 {
 		t.Fatalf("len(Algorithms) = %d, want 38", len(reg.Algorithms))
+	}
+	// v1.2: ECDSA-P256 carries the Chrome CA-distrust date with
+	// provenance; no other entry does.
+	p256, ok := reg.Lookup("ECDSA-P256")
+	if !ok {
+		t.Fatal("Lookup(\"ECDSA-P256\") not found")
+	}
+	if p256.CADistrustAfter != "2027-03-15" || p256.CADistrustAnnounced != "2026-12-03" ||
+		!strings.Contains(p256.CADistrustSource, "Chrome") {
+		t.Errorf("ECDSA-P256 distrust = after %q announced %q source %q, want 2027-03-15 / 2026-12-03 / Chrome…",
+			p256.CADistrustAfter, p256.CADistrustAnnounced, p256.CADistrustSource)
+	}
+	for _, e := range reg.Algorithms {
+		if e.ID != "ECDSA-P256" && e.CADistrustAfter != "" {
+			t.Errorf("%s unexpectedly carries ca_distrust_after %q", e.ID, e.CADistrustAfter)
+		}
 	}
 }
 
@@ -232,5 +248,47 @@ algorithms:
 	}
 	if !found {
 		t.Fatalf("StatusOverrides = %v, want RSA-2048 listed", over)
+	}
+}
+
+// CA-distrust provenance is mandatory (v1.2): a distrust date
+// without source/announced, dangling provenance without a date, or
+// a malformed date is refused at load — the same rule as
+// sourceless confidence (W-11), because watch alerts cite it.
+func TestCADistrustValidation(t *testing.T) {
+	base := "version: \"1.0.0\"\nalgorithms:\n  - id: ALG-A\n    family: classical\n    status: quantum-vulnerable\n"
+	cases := []struct {
+		name    string
+		fields  string
+		wantErr bool
+	}{
+		{"complete provenance", "    ca_distrust_after: \"2027-03-15\"\n    ca_distrust_source: \"Chrome Root Program announcement 2026-12-03\"\n    ca_distrust_announced: \"2026-12-03\"\n", false},
+		{"no distrust fields", "", false},
+		{"date without source", "    ca_distrust_after: \"2027-03-15\"\n    ca_distrust_announced: \"2026-12-03\"\n", true},
+		{"date without announced", "    ca_distrust_after: \"2027-03-15\"\n    ca_distrust_source: \"Chrome\"\n", true},
+		{"source without date", "    ca_distrust_source: \"Chrome\"\n", true},
+		{"announced without date", "    ca_distrust_announced: \"2026-12-03\"\n", true},
+		{"malformed distrust date", "    ca_distrust_after: \"2027-3-15\"\n    ca_distrust_source: \"Chrome\"\n    ca_distrust_announced: \"2026-12-03\"\n", true},
+		{"impossible distrust date", "    ca_distrust_after: \"2027-02-30\"\n    ca_distrust_source: \"Chrome\"\n    ca_distrust_announced: \"2026-12-03\"\n", true},
+		{"malformed announced date", "    ca_distrust_after: \"2027-03-15\"\n    ca_distrust_source: \"Chrome\"\n    ca_distrust_announced: \"Dec 3 2026\"\n", true},
+		{"announced after distrust date", "    ca_distrust_after: \"2027-03-15\"\n    ca_distrust_source: \"Chrome\"\n    ca_distrust_announced: \"2027-04-01\"\n", true},
+		{"whitespace-only source", "    ca_distrust_after: \"2027-03-15\"\n    ca_distrust_source: \"  \"\n    ca_distrust_announced: \"2026-12-03\"\n", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			reg, err := LoadFromBytes([]byte(base + tc.fields))
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("accepted, want a load error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("refused: %v", err)
+			}
+			if tc.fields != "" && reg.Algorithms[0].CADistrustAfter != "2027-03-15" {
+				t.Fatalf("CADistrustAfter = %q, want 2027-03-15", reg.Algorithms[0].CADistrustAfter)
+			}
+		})
 	}
 }

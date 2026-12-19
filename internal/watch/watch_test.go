@@ -677,3 +677,175 @@ func TestMergeAlerts(t *testing.T) {
 		t.Errorf("mergeAlerts(new, nil) = %d, want 1", len(got))
 	}
 }
+
+// --- CA-distrust alerts (v1.2) ---
+
+func distrustChange(old, new string) registry.FieldChange {
+	return registry.FieldChange{Field: "ca_distrust_after", Old: old, New: new}
+}
+
+func distrustChanged(old, new string) registry.RegistryChange {
+	c := changed("ECDSA-P256", "classical", "quantum-vulnerable", "high", distrustChange(old, new))
+	c.CADistrustAfter = new
+	c.CADistrustSource = "Chrome Root Program announcement 2026-12-03"
+	c.CADistrustAnnounced = "2026-12-03"
+	return c
+}
+
+func probeWithChain(host string, chain ...model.ChainCert) model.ProbeResult {
+	return model.ProbeResult{Host: host, Classification: "hybrid", ChainStatus: "p256-ca", CAChain: chain}
+}
+
+func p256CA(subject string) model.ChainCert {
+	return model.ChainCert{Subject: subject, Issuer: "CN=Root", KeyAlgorithm: "ECDSA-P256", IsCA: true, OnChain: true}
+}
+
+func distrustInput(changes []registry.RegistryChange, probes []model.ProbeResult) DecideInput {
+	oldReg := testReg("2.0.1", testEntry("ECDSA-P256", "classical", "quantum-vulnerable", "high"))
+	newEntry := testEntry("ECDSA-P256", "classical", "quantum-vulnerable", "high")
+	newEntry.CADistrustAfter = "2027-03-15"
+	newEntry.CADistrustSource = "Chrome Root Program announcement 2026-12-03"
+	newEntry.CADistrustAnnounced = "2026-12-03"
+	newReg := testReg("2.0.2", newEntry)
+	// Deliberately NO ECDSA-P256 finding: the exposure is in the
+	// probe chain evidence, not the code inventory.
+	in := decideInput(changes, oldReg, newReg, nil, 40, 40)
+	in.OldResult.Probes = probes
+	in.NewResult.Probes = probes
+	return in
+}
+
+func TestDecideCADistrustAlert(t *testing.T) {
+	probes := []model.ProbeResult{
+		probeWithChain("b.example:443", p256CA("CN=WE1,O=Google Trust Services")),
+		probeWithChain("a.example:443", p256CA("CN=E7,O=Let's Encrypt")),
+	}
+	alerts, err := DecideAlerts(distrustInput(
+		[]registry.RegistryChange{distrustChanged("", "2027-03-15")}, probes))
+	if err != nil {
+		t.Fatalf("DecideAlerts: %v", err)
+	}
+	if len(alerts) != 1 {
+		t.Fatalf("alerts = %+v, want exactly 1 ca-distrust alert", alerts)
+	}
+	a := alerts[0]
+	if a.Type != AlertCADistrust || a.Severity != SeverityAction {
+		t.Fatalf("alert = %s/%s, want ca-distrust/Action", a.Type, a.Severity)
+	}
+	if len(a.AffectedAlgorithms) != 1 || a.AffectedAlgorithms[0] != "ECDSA-P256" {
+		t.Fatalf("affected = %v, want [ECDSA-P256]", a.AffectedAlgorithms)
+	}
+	// Provenance is the distrust announcement, not confidence.
+	if a.Source != "Chrome Root Program announcement 2026-12-03" || a.Date != "2026-12-03" {
+		t.Fatalf("provenance = %q/%q, want the Chrome announcement", a.Source, a.Date)
+	}
+	for _, want := range []string{"2027-03-15", "a.example:443", "b.example:443",
+		"CN=E7,O=Let's Encrypt", "CN=WE1,O=Google Trust Services", "Chrome rejects such chains"} {
+		if !strings.Contains(a.Detail, want) {
+			t.Errorf("Detail %q missing %q", a.Detail, want)
+		}
+	}
+	// Hosts sorted for deterministic output.
+	if strings.Index(a.Detail, "a.example") > strings.Index(a.Detail, "b.example") {
+		t.Errorf("Detail hosts not sorted: %q", a.Detail)
+	}
+}
+
+func TestDecideCADistrustNoExposureNoAlert(t *testing.T) {
+	change := []registry.RegistryChange{distrustChanged("", "2027-03-15")}
+	cases := []struct {
+		name   string
+		probes []model.ProbeResult
+	}{
+		{"pre-v1.2 scan, no chain evidence", []model.ProbeResult{{Host: "a.example:443", Classification: "hybrid"}}},
+		{"clean P-384 chain", []model.ProbeResult{probeWithChain("a.example:443",
+			model.ChainCert{Subject: "CN=P384 CA", KeyAlgorithm: "ECDSA-P384", IsCA: true, OnChain: true})}},
+		{"non-CA P-256 cert in chain", []model.ProbeResult{probeWithChain("a.example:443",
+			model.ChainCert{Subject: "CN=Not A CA", KeyAlgorithm: "ECDSA-P256", IsCA: false})}},
+		{"no probes at all", nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			alerts, err := DecideAlerts(distrustInput(change, tc.probes))
+			if err != nil {
+				t.Fatalf("DecideAlerts: %v", err)
+			}
+			if len(alerts) != 0 {
+				t.Fatalf("alerts = %+v, want none without chain exposure", alerts)
+			}
+		})
+	}
+}
+
+func TestDecideCADistrustDateMoves(t *testing.T) {
+	probes := []model.ProbeResult{probeWithChain("a.example:443", p256CA("CN=E7"))}
+	// Moved earlier: alert.
+	alerts, err := DecideAlerts(distrustInput(
+		[]registry.RegistryChange{distrustChanged("2027-06-01", "2027-03-15")}, probes))
+	if err != nil || len(alerts) != 1 || alerts[0].Type != AlertCADistrust {
+		t.Fatalf("moved earlier: alerts=%+v err=%v, want 1 ca-distrust alert", alerts, err)
+	}
+	if !strings.Contains(alerts[0].Detail, "2027-06-01 -> 2027-03-15") {
+		t.Errorf("Detail %q must show the date move", alerts[0].Detail)
+	}
+	// Moved later: improvement, no alert.
+	alerts, err = DecideAlerts(distrustInput(
+		[]registry.RegistryChange{distrustChanged("2027-03-15", "2027-06-01")}, probes))
+	if err != nil || len(alerts) != 0 {
+		t.Fatalf("moved later: alerts=%+v err=%v, want none", alerts, err)
+	}
+	// Date removed: improvement, no alert. (CADistrustAfter is the
+	// new entry's value — empty.)
+	removed := distrustChanged("2027-03-15", "")
+	alerts, err = DecideAlerts(distrustInput([]registry.RegistryChange{removed}, probes))
+	if err != nil || len(alerts) != 0 {
+		t.Fatalf("date removed: alerts=%+v err=%v, want none", alerts, err)
+	}
+}
+
+func TestDecideCADistrustAddedAndRemovedKinds(t *testing.T) {
+	probes := []model.ProbeResult{probeWithChain("a.example:443", p256CA("CN=E7"))}
+	// Added algorithm carrying a distrust date + exposure: alert
+	// (evidence is in probes, not findings — nothing needs to
+	// "use" the algorithm first).
+	added := distrustChanged("", "2027-03-15")
+	added.Kind = "added"
+	added.Changes = nil
+	alerts, err := DecideAlerts(distrustInput([]registry.RegistryChange{added}, probes))
+	if err != nil || len(alerts) != 1 || alerts[0].Type != AlertCADistrust {
+		t.Fatalf("added kind: alerts=%+v err=%v, want 1 ca-distrust alert", alerts, err)
+	}
+	// Removed algorithm: no distrust alert (and no error — the
+	// algorithm is not in findings, so W-12 does not apply here).
+	removed := distrustChanged("", "")
+	removed.Kind = "removed"
+	removed.Changes = nil
+	alerts, err = DecideAlerts(distrustInput([]registry.RegistryChange{removed}, probes))
+	if err != nil || len(alerts) != 0 {
+		t.Fatalf("removed kind: alerts=%+v err=%v, want none", alerts, err)
+	}
+	// Trust-anchor evidence (BC-less root) counts as exposure.
+	anchorProbes := []model.ProbeResult{probeWithChain("a.example:443",
+		model.ChainCert{Subject: "CN=Legacy Root", KeyAlgorithm: "ECDSA-P256", IsCA: false, TrustAnchor: true, OnChain: true})}
+	alerts, err = DecideAlerts(distrustInput(
+		[]registry.RegistryChange{distrustChanged("", "2027-03-15")}, anchorProbes))
+	if err != nil || len(alerts) != 1 {
+		t.Fatalf("trust-anchor exposure: alerts=%+v err=%v, want 1 ca-distrust alert", alerts, err)
+	}
+}
+
+func TestDecideCADistrustStrayEvidenceNoAlert(t *testing.T) {
+	// Judge-3 repro: a clean host whose only P-256 evidence is a
+	// stray presented cert (OnChain=false) must not alert — the
+	// verdict said not-on-chain; watch must agree.
+	stray := model.ChainCert{Subject: "CN=Stray CA", KeyAlgorithm: "ECDSA-P256", IsCA: true, OnChain: false}
+	probes := []model.ProbeResult{{
+		Host: "clean.example:443", Classification: "hybrid", ChainStatus: "clean",
+		CAChain: []model.ChainCert{stray},
+	}}
+	alerts, err := DecideAlerts(distrustInput(
+		[]registry.RegistryChange{distrustChanged("", "2027-03-15")}, probes))
+	if err != nil || len(alerts) != 0 {
+		t.Fatalf("stray-only exposure: alerts=%+v err=%v, want none", alerts, err)
+	}
+}

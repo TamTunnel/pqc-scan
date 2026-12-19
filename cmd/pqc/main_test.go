@@ -12,6 +12,7 @@ import (
 	"github.com/tamtunnel/pqc-scan/internal/cbom"
 	"github.com/tamtunnel/pqc-scan/internal/model"
 	"github.com/tamtunnel/pqc-scan/internal/policy"
+	"github.com/tamtunnel/pqc-scan/internal/registry"
 )
 
 // capture swaps the package-level output writers for the duration of f.
@@ -743,4 +744,99 @@ func TestScanRegistryMissingAlgorithm(t *testing.T) {
 		}
 	}
 	t.Fatalf("want an RSA-2048 finding, got %+v", result.Findings)
+}
+
+// stampCADistrust (v1.2) dates only chains containing a CA using a
+// distrusted algorithm, from the registry — never from a literal in
+// code — and clears stale stamps when the registry has no entry.
+func TestStampCADistrust(t *testing.T) {
+	reg := &registry.Registry{Registry: &model.Registry{
+		Version: "9.9.9",
+		Algorithms: []model.AlgorithmEntry{
+			{ID: "ECDSA-P256", CADistrustAfter: "2027-03-15"},
+			{ID: "ECDSA-P384"},
+		},
+	}}
+	probes := []model.ProbeResult{
+		{Host: "flagged", ChainStatus: "p256-ca", CAChain: []model.ChainCert{
+			{Subject: "CN=WE1", KeyAlgorithm: "ECDSA-P256", IsCA: true, OnChain: true}}},
+		{Host: "clean", ChainStatus: "clean", CAChain: []model.ChainCert{
+			{Subject: "CN=P384 CA", KeyAlgorithm: "ECDSA-P384", IsCA: true, OnChain: true}}},
+		{Host: "nonca", ChainStatus: "clean", CAChain: []model.ChainCert{
+			{Subject: "CN=Not A CA", KeyAlgorithm: "ECDSA-P256", IsCA: false}}},
+		{Host: "stale", ChainStatus: "clean", CADistrustAfter: "2027-03-15"},
+	}
+	stampCADistrust(probes, reg)
+	if probes[0].CADistrustAfter != "2027-03-15" {
+		t.Errorf("flagged CADistrustAfter = %q, want 2027-03-15", probes[0].CADistrustAfter)
+	}
+	for _, p := range probes[1:] {
+		if p.CADistrustAfter != "" {
+			t.Errorf("%s CADistrustAfter = %q, want empty", p.Host, p.CADistrustAfter)
+		}
+	}
+	// A registry with no distrust entry stamps nothing.
+	probes[0].CADistrustAfter = "2027-03-15"
+	bare := &registry.Registry{Registry: &model.Registry{
+		Algorithms: []model.AlgorithmEntry{{ID: "ECDSA-P256"}},
+	}}
+	stampCADistrust(probes, bare)
+	if probes[0].CADistrustAfter != "" {
+		t.Errorf("bare registry left CADistrustAfter = %q, want empty", probes[0].CADistrustAfter)
+	}
+}
+
+func TestChainLine(t *testing.T) {
+	cases := []struct {
+		name string
+		pr   model.ProbeResult
+		want string
+	}{
+		{"flagged dated", model.ProbeResult{ChainStatus: "p256-ca",
+			P256CAs: []string{"CN=WE1,O=Google Trust Services"}, CADistrustAfter: "2027-03-15"},
+			"p256-ca — CN=WE1,O=Google Trust Services (ECDSA P-256 CA; Chrome rejects such chains from 2027-03-15)"},
+		{"flagged undated", model.ProbeResult{ChainStatus: "p256-ca", P256CAs: []string{"CN=E7"}},
+			"p256-ca — CN=E7 (ECDSA P-256 CA)"},
+		{"clean", model.ProbeResult{ChainStatus: "clean"}, "clean"},
+		{"unverified noted", model.ProbeResult{ChainStatus: "unverified", ChainNote: "root not seen"},
+			"unverified — root not seen"},
+		{"no handshake", model.ProbeResult{Classification: "error"}, ""},
+	}
+	for _, tc := range cases {
+		if got := chainLine(tc.pr); got != tc.want {
+			t.Errorf("%s: chainLine = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// Judge-1/3: clean verdicts render their note (dirty alternate /
+// stray evidence is never silent), and presented-only verdicts
+// qualify the Chrome wording.
+func TestChainLineCleanNoteAndQualifier(t *testing.T) {
+	clean := model.ProbeResult{ChainStatus: "clean",
+		ChainNote: "an alternate verified path goes through a P-256 CA (CN=P256 Root); a clean path also exists"}
+	if got := chainLine(clean); !strings.Contains(got, "clean —") || !strings.Contains(got, "P256 Root") {
+		t.Errorf("chainLine(clean+note) = %q, want note rendered", got)
+	}
+	presentedOnly := model.ProbeResult{ChainStatus: "p256-ca", P256CAs: []string{"CN=Private CA"},
+		CADistrustAfter: "2027-03-15", ChainPresentedOnly: true,
+		ChainNote: "handshake verification failed; chain verdict from presented certificates only"}
+	if got := chainLine(presentedOnly); !strings.Contains(got, "if the CA is in Chrome's root store") {
+		t.Errorf("chainLine(presented-only) = %q, want root-store qualifier", got)
+	}
+}
+
+// Judge-3: stray evidence must not stamp a distrust date.
+func TestStampCADistrustStrayNotStamped(t *testing.T) {
+	reg := &registry.Registry{Registry: &model.Registry{
+		Algorithms: []model.AlgorithmEntry{{ID: "ECDSA-P256", CADistrustAfter: "2027-03-15"}},
+	}}
+	probes := []model.ProbeResult{
+		{Host: "stray-only", ChainStatus: "clean", CAChain: []model.ChainCert{
+			{Subject: "CN=Stray CA", KeyAlgorithm: "ECDSA-P256", IsCA: true, OnChain: false}}},
+	}
+	stampCADistrust(probes, reg)
+	if probes[0].CADistrustAfter != "" {
+		t.Errorf("stray-only CADistrustAfter = %q, want empty", probes[0].CADistrustAfter)
+	}
 }

@@ -49,8 +49,8 @@ func TestBuildBasic(t *testing.T) {
 	reg := testRegistry(t)
 	p := buildPlan(t, testFindings(), reg)
 
-	if p.RegistryVersion != "2.0.1" {
-		t.Errorf("RegistryVersion = %q, want 2.0.1", p.RegistryVersion)
+	if p.RegistryVersion != "2.0.2" {
+		t.Errorf("RegistryVersion = %q, want 2.0.2", p.RegistryVersion)
 	}
 	if len(p.Waves) != 4 {
 		t.Fatalf("len(Waves) = %d, want 4: %+v", len(p.Waves), p.Waves)
@@ -297,8 +297,8 @@ func TestBuildEmptyFindings(t *testing.T) {
 	if len(p.Waves) != 0 {
 		t.Errorf("len(Waves) = %d, want 0 for empty findings", len(p.Waves))
 	}
-	if p.RegistryVersion != "2.0.1" {
-		t.Errorf("RegistryVersion = %q, want 2.0.1", p.RegistryVersion)
+	if p.RegistryVersion != "2.0.2" {
+		t.Errorf("RegistryVersion = %q, want 2.0.2", p.RegistryVersion)
 	}
 	if p.SingleFamilyFlag {
 		t.Error("SingleFamilyFlag = true for empty findings, want false")

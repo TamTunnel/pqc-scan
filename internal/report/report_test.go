@@ -140,3 +140,53 @@ func TestTopFindingsOrdering(t *testing.T) {
 		t.Errorf("top findings not risk-ordered: %v %v", top[0].Risk, top[1].Risk)
 	}
 }
+
+// CA-chain verdicts (v1.2) render in the exposure sentence and the
+// probe tables, with the offending CA named and the distrust date
+// attached; unverified is never rendered as clean.
+func TestReportChainVerdict(t *testing.T) {
+	r := syntheticResult()
+	r.Probes = []model.ProbeResult{
+		{Host: "flagged.example", HybridFirstGroup: "X25519MLKEM768", HybridOnlyGroup: "X25519MLKEM768",
+			Classification: "hybrid", ChainStatus: "p256-ca",
+			P256CAs: []string{"CN=WE1,O=Google Trust Services"}, CADistrustAfter: "2027-03-15"},
+		{Host: "unknown.example", HybridFirstGroup: "X25519MLKEM768", HybridOnlyGroup: "X25519MLKEM768",
+			Classification: "hybrid", ChainStatus: "unverified",
+			ChainNote: "server presented no CA certificates; the chain above the leaf was not seen"},
+	}
+	md := Markdown(r)
+	for _, want := range []string{
+		"1 of 2 probed hosts with a chain verdict chain through an ECDSA P-256 CA",
+		"Chrome rejects such chains from 2027-03-15",
+		"P-256 CA: CN=WE1,O=Google Trust Services (Chrome rejects such chains from 2027-03-15)",
+		"unverified — server presented no CA certificates",
+	} {
+		if !strings.Contains(md, want) {
+			t.Errorf("Markdown missing %q", want)
+		}
+	}
+	html := HTML(r)
+	for _, want := range []string{"CA chain", "CN=WE1,O=Google Trust Services", "2027-03-15", "unverified"} {
+		if !strings.Contains(html, want) {
+			t.Errorf("HTML missing %q", want)
+		}
+	}
+}
+
+// Judge-1/4: clean notes render in report and CBOM; a
+// verification-failure probe with a chain verdict but no negotiated
+// group still gets a CBOM component.
+func TestReportCleanNoteRendered(t *testing.T) {
+	r := syntheticResult()
+	r.Probes = []model.ProbeResult{
+		{Host: "clean.example", HybridFirstGroup: "X25519MLKEM768", Classification: "hybrid",
+			ChainStatus: "clean",
+			ChainNote:   "an alternate verified path goes through a P-256 CA (CN=P256 Root); a clean path also exists"},
+	}
+	if md := Markdown(r); !strings.Contains(md, "clean —") || !strings.Contains(md, "P256 Root") {
+		t.Errorf("Markdown dropped the clean note")
+	}
+	if html := HTML(r); !strings.Contains(html, "P256 Root") {
+		t.Errorf("HTML dropped the clean note")
+	}
+}

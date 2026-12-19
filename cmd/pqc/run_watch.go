@@ -306,6 +306,7 @@ func runWatch(args []string) int {
 			return 1
 		}
 		fmt.Fprintf(stdout, "pqc watch: baseline established for registry %s (feed date %s): no prior state to compare; %s\n", activeReg.Version, feedDate, fmtAgility(stored.Agility))
+		printChainEvidenceHint(activeReg, stored)
 		return 0
 	}
 
@@ -599,6 +600,7 @@ func runWatch(args []string) int {
 			fmt.Fprintf(stderr, "pqc watch: verification-gap alert for registry %s cleared — the recorded transition is now fully verified (re-scan); see alerts.json in %s\n", activeReg.Version, stateDir)
 		}
 		fmt.Fprintf(stdout, "pqc watch: checked registry %s (feed date %s): no alerts; %s (unchanged)\n", activeReg.Version, feedDate, fmtAgility(stateAgility(state)))
+		printChainEvidenceHint(activeReg, stored)
 		return 0
 	}
 
@@ -690,13 +692,47 @@ func runWatch(args []string) int {
 			fmt.Fprintf(stdout, "pqc watch: checked registry %s (feed date %s): no alerts in the verified step %s -> %s; %s was NOT checked against signed material (see warning above); agility %d -> %d; %s\n", activeReg.Version, feedDate, partial.To, activeReg.Version, gapSpan(partial), oldRescored.Agility.Total, newRescored.Agility.Total, fmtAgility(newRescored.Agility))
 		}
 		fmt.Fprintf(stdout, "pqc watch: checked registry %s (feed date %s): %d alert(s) — see alerts.json in %s\n", activeReg.Version, feedDate, len(newAlerts), stateDir)
+		printChainEvidenceHint(activeReg, stored)
 		return 1
 	}
 	// A non-nil partial always raises the gap alert above, so
 	// this branch is reached only with partial == nil: a plain
 	// "no alerts", never a scoped one.
 	fmt.Fprintf(stdout, "pqc watch: checked registry %s (feed date %s): no alerts; agility %d -> %d; %s\n", activeReg.Version, feedDate, oldRescored.Agility.Total, newRescored.Agility.Total, fmtAgility(newRescored.Agility))
+	printChainEvidenceHint(activeReg, stored)
 	return 0
+}
+
+// printChainEvidenceHint warns when the active registry carries a
+// CA-distrust date but the stored scan's probes carry no chain
+// evidence (recorded before v1.2, or every probe errored before
+// capture existed): watch cannot alert on chain exposure it never
+// saw, and "no alerts" must not read as "chains checked". The
+// remedy is a re-probe/re-scan, stated plainly.
+func printChainEvidenceHint(activeReg *registry.Registry, stored model.ScanResult) {
+	distrust := false
+	for _, e := range activeReg.Algorithms {
+		if e.CADistrustAfter != "" {
+			distrust = true
+			break
+		}
+	}
+	if !distrust || len(stored.Probes) == 0 {
+		return
+	}
+	// Any probe without a chain verdict was never chain-checked
+	// (pre-v1.2 scan, mixed scans included) — hint for those hosts
+	// even when others carry evidence.
+	unchecked := 0
+	for _, p := range stored.Probes {
+		if p.ChainStatus == "" {
+			unchecked++
+		}
+	}
+	if unchecked == 0 {
+		return
+	}
+	fmt.Fprintf(stderr, "pqc watch: note: %d stored probe(s) carry no CA-chain verdict (recorded before v1.2); CA-distrust exposure was not checked for them — re-run pqc scan with --hosts (or pqc probe) to record it\n", unchecked)
 }
 
 // fmtAgility renders an agility score with its five components, so
@@ -1512,6 +1548,12 @@ func alertLine(a watch.Alert, diff []registry.RegistryChange, feedState *registr
 	}
 	if a.Type == watch.AlertFamilyWeakening {
 		detail = fmt.Sprintf("family %s weakened: %s", a.Family, strings.Join(a.AffectedAlgorithms, ", "))
+	}
+	if a.Type == watch.AlertCADistrust {
+		// The diff move alone ("ca_distrust_after  -> 2027-03-15")
+		// does not name the exposed hosts or CAs — the alert's
+		// Detail does, and it is the whole point of the alert.
+		detail = a.Detail
 	}
 	if a.Type == watch.AlertAgilityDrop {
 		if detail != "" {
