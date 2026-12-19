@@ -168,3 +168,49 @@ func TestValidateAgainstDec1Fixture(t *testing.T) {
 		t.Fatalf("Validate(dec 1 fixture): %v", err)
 	}
 }
+
+// The probe component's description carries the CA-chain verdict
+// (v1.2) with the offending CA and the distrust date.
+func TestBuildProbeChainVerdict(t *testing.T) {
+	r := syntheticResult()
+	r.Probes[0].ChainStatus = "p256-ca"
+	r.Probes[0].P256CAs = []string{"CN=E7,O=Let's Encrypt"}
+	r.Probes[0].CADistrustAfter = "2027-03-15"
+	data, err := Build(r)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	s := string(data)
+	for _, want := range []string{"CA chain: ECDSA P-256 CA", "CN=E7", "Chrome rejects such chains from 2027-03-15"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("CBOM missing %q", want)
+		}
+	}
+}
+
+// Judge-1/4: clean note renders; verification-failure probe with a
+// chain verdict but no negotiated group still gets a component.
+func TestBuildChainVerdictWithoutGroup(t *testing.T) {
+	r := syntheticResult()
+	r.Probes = []model.ProbeResult{
+		{Host: "expired.example", Classification: "error",
+			Error:       "tls: failed to verify certificate: x509: certificate has expired",
+			ChainStatus: "p256-ca", P256CAs: []string{"CN=Expired Intermediate"},
+			CADistrustAfter: "2027-03-15", ChainPresentedOnly: true,
+			ChainNote: "handshake verification failed; chain verdict from presented certificates only"},
+		{Host: "clean.example", HybridFirstGroup: "X25519MLKEM768", Classification: "hybrid",
+			ChainStatus: "clean",
+			ChainNote:   "an alternate verified path goes through a P-256 CA (CN=P256 Root); a clean path also exists"},
+	}
+	data, err := Build(r)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	s := string(data)
+	for _, want := range []string{"expired.example", "CN=Expired Intermediate",
+		"if the CA is in Chrome's root store", "CN=P256 Root"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("CBOM missing %q", want)
+		}
+	}
+}

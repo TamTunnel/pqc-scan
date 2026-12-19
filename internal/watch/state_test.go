@@ -80,7 +80,7 @@ func TestSemanticHashStableUnderReformat(t *testing.T) {
 	}
 	// Reformat: unquote the version, switch one source to single
 	// quotes, add blank lines and trailing spaces. Same semantics.
-	reformatted := strings.Replace(string(raw), `version: "2.0.1"`, "version: 2.0.1", 1)
+	reformatted := strings.Replace(string(raw), `version: "2.0.2"`, "version: 2.0.2", 1)
 	reformatted = strings.Replace(reformatted, `confidence_source: "NIST IR 8547 final 2026-10-27"`, `confidence_source: 'NIST IR 8547 final 2026-10-27'`, 1)
 	reformatted = strings.Replace(reformatted, "\n  - id: RSA-1024", "\n\n  - id: RSA-1024", 1)
 	reformatted = strings.Replace(reformatted, "\n  - id: RSA-2048", "\n  - id: RSA-2048   \n", 1)
@@ -96,7 +96,7 @@ func TestSemanticHashStableUnderReformat(t *testing.T) {
 		t.Fatal("semantic hash changed under a reformat")
 	}
 	// A version bump changes the hash.
-	bumped := strings.Replace(string(raw), `version: "2.0.1"`, `version: "2.0.2"`, 1)
+	bumped := strings.Replace(string(raw), `version: "2.0.2"`, `version: "2.0.3"`, 1)
 	bumpedReg, err := registry.LoadFromBytes([]byte(bumped))
 	if err != nil {
 		t.Fatal(err)
@@ -122,7 +122,7 @@ func TestLastRegistryRoundTrip(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("LoadLastRegistry = %v, %v", ok, err)
 	}
-	if reg.Version != "2.0.1" {
+	if reg.Version != "2.0.2" {
 		t.Fatalf("last registry version = %q", reg.Version)
 	}
 	// Corrupt copy: loud error, reported as present-but-corrupt.

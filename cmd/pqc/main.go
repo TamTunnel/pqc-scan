@@ -43,8 +43,8 @@ import (
 	"github.com/tamtunnel/pqc-scan/internal/score"
 )
 
-// Version is the CLI version (v1.1: scanner + watch).
-const Version = "1.1.0"
+// Version is the CLI version (v1.2: scanner + watch + CA chain check).
+const Version = "1.2.0"
 
 var (
 	stdout io.Writer = os.Stdout
@@ -55,7 +55,7 @@ func main() {
 	os.Exit(run(os.Args[1:]))
 }
 
-const usageText = `pqc — read-only post-quantum cryptography scanner (v1.1: scanner + watch)
+const usageText = `pqc — read-only post-quantum cryptography scanner (v1.2: scanner + watch + CA chain check)
 
 Usage:
   pqc scan <root> [--out dir] [--personal] [--policy file] [--lifetime N] [--migration N] [--hosts h1,h2] [--registry file]
@@ -316,6 +316,7 @@ func doScan(root string, lifetimeY, migrationY int, hosts []string, registryFile
 		}
 		probes = append(probes, pr)
 	}
+	stampCADistrust(probes, reg)
 	// registry.Load returns the package's own *Registry (which embeds
 	// *model.Registry); score/plan take a *model.Registry, so pass
 	// reg.Model(). This is the one place the two types meet.
@@ -548,6 +549,43 @@ func runScan(args []string) int {
 	return 0
 }
 
+// stampCADistrust records the active registry's CA-distrust date on
+// each probe result whose recorded CA chain contains a CA
+// certificate using a distrusted algorithm (v1.2: ECDSA-P256,
+// 2027-03-15). The probe itself is registry-free — it records the
+// chain fact; the date is registry data, stamped here so scan,
+// probe, rescore and watch all cite the registry they ran under.
+// Generic over registry entries: any algorithm with a
+// ca_distrust_after date stamps matching chains, earliest date
+// first. A chain with no distrusted CA, or a registry with no
+// distrust entry, leaves the field empty — the date is never
+// invented in code.
+func stampCADistrust(probes []model.ProbeResult, reg *registry.Registry) {
+	if reg == nil {
+		return
+	}
+	dates := map[string]string{}
+	for _, e := range reg.Algorithms {
+		if e.CADistrustAfter != "" {
+			dates[e.ID] = e.CADistrustAfter
+		}
+	}
+	for i := range probes {
+		probes[i].CADistrustAfter = ""
+		for _, cc := range probes[i].CAChain {
+			// On-chain CA certs only: a stray presented cert is
+			// evidence, not exposure, and must not date the host.
+			if !cc.OnChain || (!cc.IsCA && !cc.TrustAnchor) {
+				continue
+			}
+			if d, ok := dates[cc.KeyAlgorithm]; ok &&
+				(probes[i].CADistrustAfter == "" || d < probes[i].CADistrustAfter) {
+				probes[i].CADistrustAfter = d
+			}
+		}
+	}
+}
+
 func runProbe(args []string) int {
 	fs := newFlagSet("probe")
 	asJSON := fs.Bool("json", false, "print results as JSON")
@@ -572,6 +610,15 @@ func runProbe(args []string) int {
 		}
 		results = append(results, pr)
 	}
+	// Stamp the embedded registry's CA-distrust date (v1.2) so the
+	// chain finding carries its date. If the embedded registry
+	// somehow fails to load, the chain fact still prints — undated,
+	// with a warning — rather than not at all.
+	if reg, err := registry.Load(); err == nil {
+		stampCADistrust(results, reg)
+	} else {
+		fmt.Fprintf(stderr, "pqc probe: warning: embedded registry failed to load (%v); CA-distrust dates unavailable\n", err)
+	}
 	if *asJSON {
 		data, err := json.MarshalIndent(results, "", "  ")
 		if err != nil {
@@ -584,11 +631,50 @@ func runProbe(args []string) int {
 	for _, pr := range results {
 		fmt.Fprintf(stdout, "%s: hybrid-first=%s hybrid-only=%s tls=%s cert-sig=%s classification=%s\n",
 			pr.Host, pr.HybridFirstGroup, pr.HybridOnlyGroup, pr.TLSVersion, pr.CertSigAlg, pr.Classification)
+		if line := chainLine(pr); line != "" {
+			fmt.Fprintf(stdout, "  ca-chain: %s\n", line)
+		}
 		if pr.Error != "" {
 			fmt.Fprintf(stdout, "  error: %s\n", pr.Error)
 		}
 	}
 	return 0
+}
+
+// chainLine renders a probe result's CA-chain verdict (v1.2) for
+// text output: the offending CA subjects and the distrust date when
+// flagged, the honest limit when unverified, plain "clean" only
+// when a complete clean path was seen. Empty when the probe never
+// handshook (no chain verdict exists).
+func chainLine(pr model.ProbeResult) string {
+	switch pr.ChainStatus {
+	case "p256-ca":
+		line := "p256-ca — " + strings.Join(pr.P256CAs, ", ") + " (ECDSA P-256 CA"
+		if pr.CADistrustAfter != "" {
+			line += "; Chrome rejects such chains from " + pr.CADistrustAfter
+			if pr.ChainPresentedOnly {
+				line += " if the CA is in Chrome's root store"
+			}
+		}
+		line += ")"
+		if pr.ChainNote != "" {
+			line += "; " + pr.ChainNote
+		}
+		return line
+	case "clean":
+		// Clean is never silent about seen P-256 evidence: a dirty
+		// alternate path or stray cert lives in the note.
+		if pr.ChainNote != "" {
+			return "clean — " + pr.ChainNote
+		}
+		return "clean"
+	case "unverified":
+		if pr.ChainNote != "" {
+			return "unverified — " + pr.ChainNote
+		}
+		return "unverified"
+	}
+	return ""
 }
 
 // scanRootForGate scans root for the check/diff subcommands.
