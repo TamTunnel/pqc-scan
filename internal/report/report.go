@@ -61,6 +61,8 @@ type counts struct {
 	Downgrade          int
 	DowngradeCandidate int
 	HybridOK           int
+	P256CA             int // probed hosts chaining through an ECDSA P-256 CA (v1.2)
+	ChainVerdicts      int // probed hosts with a chain verdict (denominator for P256CA)
 	HighRisk           int // Mosca high-risk findings (lead the board report when > 0)
 	SkippedFiles       int
 	SkippedDirs        int
@@ -96,6 +98,12 @@ func countFindings(r model.ScanResult) counts {
 		case "hybrid":
 			c.HybridOK++
 		}
+		if p.ChainStatus == "p256-ca" {
+			c.P256CA++
+		}
+		if p.ChainStatus != "" {
+			c.ChainVerdicts++
+		}
 	}
 	return c
 }
@@ -110,6 +118,12 @@ func exposureSentence(r model.ScanResult) string {
 		}
 		if c.DowngradeCandidate > 0 {
 			s += fmt.Sprintf("; %d of %d probed hosts pick classical when hybrid is offered (hybrid-only verification failed — downgrade candidate)", c.DowngradeCandidate, c.Probes)
+		}
+		if c.P256CA > 0 {
+			s += fmt.Sprintf("; %d of %d probed hosts with a chain verdict chain through an ECDSA P-256 CA", c.P256CA, c.ChainVerdicts)
+			if d := distrustDate(r); d != "" {
+				s += fmt.Sprintf(" (Chrome rejects such chains from %s)", d)
+			}
 		}
 	}
 	s += fmt.Sprintf("; crypto-agility score %d/100.", r.Agility.Total)
@@ -184,7 +198,63 @@ func nextWave(r model.ScanResult) *model.Wave {
 }
 
 func mdEscape(s string) string {
+	// Pipes break table cells; newlines/control chars in
+	// server-controlled strings (CA subjects) break rows and
+	// inject terminal escapes.
+	s = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, s)
 	return strings.ReplaceAll(s, "|", "\\|")
+}
+
+// chainCell renders a probe result's CA-chain verdict (v1.2) for
+// report tables: offending CA subjects plus the distrust date when
+// flagged, the honest limit when unverified, "clean" only when a
+// complete clean path was seen, "—" when the probe never handshook
+// (or the scan predates the chain check).
+func chainCell(p model.ProbeResult) string {
+	switch p.ChainStatus {
+	case "p256-ca":
+		s := "P-256 CA: " + strings.Join(p.P256CAs, ", ")
+		if p.CADistrustAfter != "" {
+			s += " (Chrome rejects such chains from " + p.CADistrustAfter
+			if p.ChainPresentedOnly {
+				s += " if the CA is in Chrome's root store"
+			}
+			s += ")"
+		}
+		if p.ChainNote != "" {
+			s += "; " + p.ChainNote
+		}
+		return s
+	case "clean":
+		if p.ChainNote != "" {
+			return "clean — " + p.ChainNote
+		}
+		return "clean"
+	case "unverified":
+		if p.ChainNote != "" {
+			return "unverified — " + p.ChainNote
+		}
+		return "unverified"
+	}
+	return "—"
+}
+
+// distrustDate returns the earliest CA-distrust date stamped on a
+// flagged probe, or "" when none carries one.
+func distrustDate(r model.ScanResult) string {
+	d := ""
+	for _, p := range r.Probes {
+		if p.ChainStatus == "p256-ca" && p.CADistrustAfter != "" &&
+			(d == "" || p.CADistrustAfter < d) {
+			d = p.CADistrustAfter
+		}
+	}
+	return d
 }
 
 // Markdown renders the full report as Markdown.
@@ -230,10 +300,10 @@ func Markdown(result model.ScanResult) string {
 		fmt.Fprintf(&b, "\n%d findings total; top 5 shown above. See the CBOM for the full inventory.\n", len(result.Findings))
 	}
 	if len(result.Probes) > 0 {
-		fmt.Fprintf(&b, "\n## TLS probes\n\n| Host | Hybrid-first | Hybrid-only | Classification |\n|---|---|---|---|\n")
+		fmt.Fprintf(&b, "\n## TLS probes\n\n| Host | Hybrid-first | Hybrid-only | Classification | CA chain |\n|---|---|---|---|---|\n")
 		for _, p := range result.Probes {
-			fmt.Fprintf(&b, "| %s | %s | %s | %s |\n",
-				mdEscape(p.Host), mdEscape(p.HybridFirstGroup), mdEscape(p.HybridOnlyGroup), mdEscape(p.Classification))
+			fmt.Fprintf(&b, "| %s | %s | %s | %s | %s |\n",
+				mdEscape(p.Host), mdEscape(p.HybridFirstGroup), mdEscape(p.HybridOnlyGroup), mdEscape(p.Classification), mdEscape(chainCell(p)))
 		}
 	}
 	if w := nextWave(result); w != nil {
@@ -267,6 +337,13 @@ func Markdown(result model.ScanResult) string {
 	return b.String()
 }
 
+// probeView is a probe result plus its precomputed CA-chain cell
+// for the HTML template.
+type probeView struct {
+	model.ProbeResult
+	Chain string
+}
+
 // view is the data passed to the HTML templates.
 type view struct {
 	Root       string
@@ -276,7 +353,7 @@ type view struct {
 	Agility    model.AgilityScore
 	Top        []topFinding
 	All        []topFinding
-	Probes     []model.ProbeResult
+	Probes     []probeView
 	Waves      []model.Wave
 	Next       *model.Wave
 	SingleFam  bool
@@ -291,11 +368,15 @@ type view struct {
 
 func buildView(result model.ScanResult) view {
 	all := topFindings(result, len(result.Findings))
+	probes := make([]probeView, len(result.Probes))
+	for i, p := range result.Probes {
+		probes[i] = probeView{ProbeResult: p, Chain: chainCell(p)}
+	}
 	return view{
 		Root: result.Root, Registry: result.RegistryVersion,
 		Exposure: exposureSentence(result), Counts: countFindings(result),
 		Agility: result.Agility, Top: topFindings(result, 5), All: all,
-		Probes: result.Probes, Waves: result.Plan.Waves,
+		Probes: probes, Waves: result.Plan.Waves,
 		Next: nextWave(result), SingleFam: result.Plan.SingleFamilyFlag,
 		Dec2Quote: dec2JointQuote, Dec2Ctx: dec2JointContext, Dec2NSA: dec2NSA,
 		Dec2Does: dec2Does, Dec2RSA: dec2RSANotBroken, Dec2Prince: dec2Prince,
@@ -340,8 +421,8 @@ const htmlTemplate = `<!DOCTYPE html>
 <table><tr><th>Algorithm</th><th>Role</th><th>File</th><th>Risk</th><th>Evidence</th></tr>
 {{range .All}}<tr><td>{{.Finding.Algorithm}}</td><td>{{.Finding.Role}}</td><td>{{.Finding.File}}{{if .Finding.Line}}:{{.Finding.Line}}{{end}}</td><td>{{.Risk}}</td><td>{{.Finding.Evidence}}</td></tr>{{end}}</table>
 {{if .Probes}}<h2>TLS probes</h2>
-<table><tr><th>Host</th><th>Hybrid-first</th><th>Hybrid-only</th><th>Classification</th><th>Cert signature</th></tr>
-{{range .Probes}}<tr><td>{{.Host}}</td><td>{{.HybridFirstGroup}}</td><td>{{.HybridOnlyGroup}}</td><td>{{.Classification}}</td><td>{{.CertSigAlg}}</td></tr>{{end}}</table>{{end}}
+<table><tr><th>Host</th><th>Hybrid-first</th><th>Hybrid-only</th><th>Classification</th><th>Cert signature</th><th>CA chain</th></tr>
+{{range .Probes}}<tr><td>{{.Host}}</td><td>{{.HybridFirstGroup}}</td><td>{{.HybridOnlyGroup}}</td><td>{{.Classification}}</td><td>{{.CertSigAlg}}</td><td>{{.Chain}}</td></tr>{{end}}</table>{{end}}
 {{if .Waves}}<h2>Migration plan</h2>
 {{range .Waves}}<h3>Wave {{.Number}}: {{.Title}}</h3><ul>
 {{range .Entries}}<li><strong>{{.FindingID}}</strong> — {{.Action}} (swap: {{.TimeToSwap}}; rollback: <code>{{.Rollback}}</code>){{if .Note}} {{.Note}}{{end}}</li>{{end}}</ul>{{end}}{{end}}

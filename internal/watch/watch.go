@@ -10,9 +10,12 @@
 // alerts fire on confidence drops, status demotions, family-level
 // weakening, agility drops at or above the flag thresholds, and
 // replacement weakening/removal — on algorithms the inventory uses
-// or the plan recommends. Note-text edits, size_notes changes, new
-// unused algorithms, confidence increases and status improvements
-// are noise and never alert. A reformatted registry YAML with
+// or the plan recommends. Since v1.2 they also fire when a registry
+// entry gains (or moves earlier) a CA-distrust date and the stored
+// scan's probed hosts chain through a CA using that algorithm
+// (Chrome's ECDSA P-256 CA distrust, 2027-03-15). Note-text edits,
+// size_notes changes, new unused algorithms, confidence increases
+// and status improvements are noise and never alert. A reformatted registry YAML with
 // identical semantics produces no alert and no state change: the
 // diff is semantic (registry.Diff on parsed entries, not bytes) and
 // the recorded feed hash is a hash of the parsed registry, not of
@@ -51,6 +54,17 @@ const (
 	AlertReplacementDemotion  = "replacement-demotion"
 	AlertReplacementRemoved   = "replacement-removed"
 	AlertFeedVerificationFail = "feed-verification-failed"
+	// AlertCADistrust (v1.2): a registry entry gained a CA-distrust
+	// date (or the date moved earlier) and probed hosts in the
+	// stored scan chain through a CA certificate using that
+	// algorithm — their chains break in Chrome on that date
+	// (ECDSA P-256 CAs, 2027-03-15). Severity Action: the fix
+	// (re-issue under a non-distrusted CA) is the operator's to
+	// chase with their CA, and the date does not move. Provenance
+	// is the distrust source/announcement, not the entry's
+	// confidence source. The Detail names the hosts and CA
+	// subjects from the stored probe evidence.
+	AlertCADistrust = "ca-distrust"
 	// AlertVerificationGap is a first-class alert for an unverified
 	// transition prefix (P1, judge r5): the recorded transition
 	// from the stored scan's registry version to the active
@@ -570,10 +584,11 @@ func detectFamilyWeakening(changes []registry.RegistryChange, oldReg *model.Regi
 // It implements ASSESSMENT-watch-v1.1.md §5 exactly: alert on
 // confidence drops, status demotions, family weakening, agility drops
 // at or above the thresholds, and replacement weakening/removal — for
-// algorithms the inventory uses or the plan recommends. Noise (note
-// edits, new unused algorithms, confidence increases, status
-// improvements, candidate additions, pure reorders that keep the
-// primary, role and deprecation-date edits) never alerts. The agility
+// algorithms the inventory uses or the plan recommends — plus, since
+// v1.2, CA-distrust dates that newly apply to probed hosts' chains.
+// Noise (note edits, new unused algorithms, confidence increases,
+// status improvements, candidate additions, pure reorders that keep
+// the primary, role and deprecation-date edits) never alerts. The agility
 // score is recorded on every alert as before/after/delta, and the
 // numbers are always printed alongside the severity label by the
 // caller.
@@ -729,6 +744,44 @@ func DecideAlerts(in DecideInput) ([]Alert, error) {
 		alerts = append(alerts, a)
 	}
 
+	// CA-distrust alerts (v1.2): an entry that gained a
+	// ca_distrust_after date, or whose date moved earlier, alerts
+	// when the stored scan's probed hosts chain through a CA
+	// certificate using that algorithm. Unlike the per-algorithm
+	// alerts above this does not require the algorithm in the
+	// findings or the plan — the exposure lives in the probe chain
+	// evidence, and a host can break in Chrome with no ECDSA-P256
+	// finding anywhere in the code inventory. It is also not
+	// subsumed by a family event: different fact, different fix
+	// (re-issue under a non-distrusted CA). A date moved later or
+	// removed is an improvement and never alerts. Stored scans
+	// from before v1.2 carry no chain evidence and cannot alert —
+	// the host needs a re-probe; watch never invents chain data.
+	for _, c := range in.Changes {
+		if c.Kind == "removed" || c.CADistrustAfter == "" {
+			continue
+		}
+		if c.Kind == "changed" {
+			fc, ok := fieldChange(c, "ca_distrust_after")
+			if !ok || fc.New == "" || (fc.Old != "" && fc.New >= fc.Old) {
+				continue // unchanged, removed, or moved later
+			}
+		}
+		hosts := distrustExposure(in.NewResult.Probes, c.Algorithm)
+		if len(hosts) == 0 {
+			continue // no probed host chains through such a CA
+		}
+		a, err := NewAlert(AlertCADistrust, SeverityAction, newVersion, in.FeedDate,
+			[]string{c.Algorithm}, c.Family, agilityBefore, agilityAfter,
+			c.CADistrustSource, c.CADistrustAnnounced)
+		if err != nil {
+			return nil, err
+		}
+		a.Detail = fmt.Sprintf("ca_distrust_after %s; probed host(s) chain through a %s CA: %s; Chrome rejects such chains from %s",
+			distrustMove(c), c.Algorithm, strings.Join(hosts, ", "), c.CADistrustAfter)
+		alerts = append(alerts, a)
+	}
+
 	// Agility drop attributable to the registry change: the re-scores
 	// share findings and probes, so any delta is the registry's doing.
 	delta := agilityAfter - agilityBefore
@@ -842,6 +895,55 @@ func DecideAlerts(in DecideInput) ([]Alert, error) {
 		return fi < fj
 	})
 	return alerts, nil
+}
+
+// distrustExposure returns one "host (CA subject, …)" string per
+// probed host whose recorded CA chain contains a CA certificate
+// using algID, sorted by host with subjects sorted and deduplicated.
+// Only IsCA certificates count — the same offender rule as the
+// probe's chain check. Probes with no chain evidence (pre-v1.2
+// scans, handshake errors) never match.
+func distrustExposure(probes []model.ProbeResult, algID string) []string {
+	byHost := map[string]map[string]bool{}
+	for _, p := range probes {
+		for _, cc := range p.CAChain {
+			// On-chain CA certs only: stray/alternate evidence
+			// must not fabricate exposure the verdict denied.
+			if !cc.OnChain || (!cc.IsCA && !cc.TrustAnchor) || cc.KeyAlgorithm != algID {
+				continue
+			}
+			if byHost[p.Host] == nil {
+				byHost[p.Host] = map[string]bool{}
+			}
+			byHost[p.Host][model.SanitizeCertName(cc.Subject)] = true
+		}
+	}
+	hosts := make([]string, 0, len(byHost))
+	for h := range byHost {
+		hosts = append(hosts, h)
+	}
+	sort.Strings(hosts)
+	out := make([]string, 0, len(hosts))
+	for _, h := range hosts {
+		subjects := make([]string, 0, len(byHost[h]))
+		for s := range byHost[h] {
+			subjects = append(subjects, s)
+		}
+		sort.Strings(subjects)
+		out = append(out, fmt.Sprintf("%s (%s)", h, strings.Join(subjects, ", ")))
+	}
+	return out
+}
+
+// distrustMove renders the ca_distrust_after move for the alert
+// Detail: "(none) -> 2027-03-15" for a newly added date (including
+// a newly added algorithm), "2027-06-01 -> 2027-03-15" for a date
+// moved earlier.
+func distrustMove(c registry.RegistryChange) string {
+	if fc, ok := fieldChange(c, "ca_distrust_after"); ok && fc.Old != "" {
+		return fc.Old + " -> " + fc.New
+	}
+	return "(none) -> " + c.CADistrustAfter
 }
 
 // aggregateProvenance cites the confidence sources of the registry

@@ -139,3 +139,33 @@ func TestDiffNilRegistry(t *testing.T) {
 		t.Fatalf("Diff(r, r) = %+v, want no entries", got)
 	}
 }
+
+// A CA-distrust date appearing (or moving) is material (v1.2):
+// watch decides ca-distrust alerts from this diff. Rewording the
+// distrust source/announced provenance alone is cosmetic.
+func TestDiffCADistrust(t *testing.T) {
+	old := testRegistry(testEntry("ECDSA-P256", "classical", "quantum-vulnerable", "high"))
+	entry := testEntry("ECDSA-P256", "classical", "quantum-vulnerable", "high")
+	entry.CADistrustAfter = "2027-03-15"
+	entry.CADistrustSource = "Chrome Root Program announcement 2026-12-03"
+	entry.CADistrustAnnounced = "2026-12-03"
+	got := Diff(old, testRegistry(entry))
+	if len(got) != 1 {
+		t.Fatalf("diff = %+v, want exactly 1 entry", got)
+	}
+	c := got[0]
+	if len(c.Changes) != 1 || c.Changes[0].Field != "ca_distrust_after" ||
+		c.Changes[0].Old != "" || c.Changes[0].New != "2027-03-15" {
+		t.Fatalf("changes = %+v, want ca_distrust_after '' -> 2027-03-15", c.Changes)
+	}
+	if c.CADistrustAfter != "2027-03-15" || c.CADistrustAnnounced != "2026-12-03" ||
+		c.CADistrustSource == "" {
+		t.Fatalf("change snapshot must carry distrust provenance: %+v", c)
+	}
+	// Provenance rewording alone diffs to nothing.
+	reworded := entry
+	reworded.CADistrustSource = "Chrome Root Program (reworded)"
+	if got := Diff(testRegistry(entry), testRegistry(reworded)); len(got) != 0 {
+		t.Fatalf("source-reword diff = %+v, want no entries", got)
+	}
+}

@@ -390,6 +390,17 @@ func TestProbeLocalServers(t *testing.T) {
 		if res.HandshakeBytes <= 0 {
 			t.Errorf("HandshakeBytes = %d, want > 0", res.HandshakeBytes)
 		}
+		// Chain check (v1.2): the package test CA is a P-256 root,
+		// so the verified path ends at a P-256 CA and the probe
+		// must flag it by name — even though the server presents
+		// only the leaf. This pins the Probe()->AnalyzeChain wiring
+		// end to end.
+		if res.ChainStatus != ChainP256CA {
+			t.Errorf("ChainStatus = %q, want %q (test CA is a P-256 root)", res.ChainStatus, ChainP256CA)
+		}
+		if len(res.P256CAs) != 1 || !strings.Contains(res.P256CAs[0], "pqc-scan-test-ca") {
+			t.Errorf("P256CAs = %v, want the test CA named", res.P256CAs)
+		}
 	})
 
 	// NOTE: there is deliberately no live "downgrade" server subtest.
@@ -513,4 +524,104 @@ func TestProbeUnreachable(t *testing.T) {
 			t.Errorf("Probe(%q) Error is empty", host)
 		}
 	}
+}
+
+// Chain capture (v1.2 review finding 2): when the hybrid-first
+// handshake fails certificate verification, the presented chain is
+// still captured and judged — classification stays "error", the
+// verdict is labeled presented-only, and it can flag but never
+// claim clean.
+func TestProbeChainCaptureOnVerifyFailure(t *testing.T) {
+	hybrid := uint16(tls.X25519MLKEM768)
+	classical := uint16(tls.X25519)
+
+	mkIntermediate := func(t *testing.T, notAfter time.Time) (*x509.Certificate, []byte, *ecdsa.PrivateKey) {
+		t.Helper()
+		interKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tpl := &x509.Certificate{
+			SerialNumber:          big.NewInt(100),
+			Subject:               pkix.Name{CommonName: "capture-test-intermediate"},
+			NotBefore:             time.Now().Add(-48 * time.Hour),
+			NotAfter:              notAfter,
+			IsCA:                  true,
+			BasicConstraintsValid: true,
+			KeyUsage:              x509.KeyUsageCertSign,
+		}
+		der, err := x509.CreateCertificate(rand.Reader, tpl, testCACert, &interKey.PublicKey, testCAKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cert, err := x509.ParseCertificate(der)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cert, der, interKey
+	}
+	mkLeaf := func(t *testing.T, issuer *x509.Certificate, signer *ecdsa.PrivateKey) ([]byte, *ecdsa.PrivateKey) {
+		t.Helper()
+		leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tpl := &x509.Certificate{
+			SerialNumber: big.NewInt(101),
+			Subject:      pkix.Name{CommonName: "localhost"},
+			DNSNames:     []string{"localhost"},
+			IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+			NotBefore:    time.Now().Add(-time.Hour),
+			NotAfter:     time.Now().Add(time.Hour),
+			KeyUsage:     x509.KeyUsageDigitalSignature,
+			ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		}
+		der, err := x509.CreateCertificate(rand.Reader, tpl, issuer, &leafKey.PublicKey, signer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return der, leafKey
+	}
+
+	t.Run("expired P-256 intermediate still flags", func(t *testing.T) {
+		inter, interDER, interKey := mkIntermediate(t, time.Now().Add(-time.Hour))
+		leafDER, leafKey := mkLeaf(t, inter, interKey)
+		cert := tls.Certificate{Certificate: [][]byte{leafDER, interDER}, PrivateKey: leafKey}
+		addr := startTestServer(t, serverConfig(cert, []uint16{hybrid, classical}, 0))
+		res, err := Probe(addr)
+		if err == nil {
+			t.Fatal("Probe error = nil, want verification failure")
+		}
+		if res.Classification != "error" {
+			t.Fatalf("Classification = %q, want error", res.Classification)
+		}
+		if res.ChainStatus != ChainP256CA {
+			t.Fatalf("ChainStatus = %q, want %q (expired presented P-256 intermediate)", res.ChainStatus, ChainP256CA)
+		}
+		if len(res.P256CAs) != 1 || !strings.Contains(res.P256CAs[0], "capture-test-intermediate") {
+			t.Fatalf("P256CAs = %v, want the expired intermediate named", res.P256CAs)
+		}
+		if !strings.Contains(res.ChainNote, "verification failed") {
+			t.Fatalf("ChainNote %q must label the verdict presented-only", res.ChainNote)
+		}
+	})
+
+	t.Run("missing intermediate is unverified, not clean", func(t *testing.T) {
+		inter, _, interKey := mkIntermediate(t, time.Now().Add(24*time.Hour))
+		leafDER, leafKey := mkLeaf(t, inter, interKey)
+		// Server presents the leaf only; the intermediate that
+		// issued it is never sent.
+		cert := tls.Certificate{Certificate: [][]byte{leafDER}, PrivateKey: leafKey}
+		addr := startTestServer(t, serverConfig(cert, []uint16{hybrid, classical}, 0))
+		res, err := Probe(addr)
+		if err == nil {
+			t.Fatal("Probe error = nil, want verification failure")
+		}
+		if res.Classification != "error" {
+			t.Fatalf("Classification = %q, want error", res.Classification)
+		}
+		if res.ChainStatus != ChainUnverified {
+			t.Fatalf("ChainStatus = %q, want %q (chain above leaf unseen)", res.ChainStatus, ChainUnverified)
+		}
+	})
 }

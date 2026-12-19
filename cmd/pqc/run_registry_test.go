@@ -82,7 +82,7 @@ func TestRunRegistryUpdateLocal(t *testing.T) {
 	// available (and must never be in a test). Sign with a user key
 	// and pass --verify-key, which exercises the override path.
 	pub, priv := testKeypair(t)
-	feed := registryFeed("2.0.1", "2026-10-27", "", "")
+	feed := registryFeed("2.0.2", "2026-10-27", "", "")
 	dir := t.TempDir()
 	feedPath := writeSignedFeed(t, dir, feed, priv)
 	keyFile := filepath.Join(dir, "user.pub")
@@ -96,7 +96,7 @@ func TestRunRegistryUpdateLocal(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("runRegistry exit = %d, stderr %q", code, errOut)
 	}
-	if !strings.Contains(out, "installed version 2.0.1") || !strings.Contains(out, sha256Hex(feed)) {
+	if !strings.Contains(out, "installed version 2.0.2") || !strings.Contains(out, sha256Hex(feed)) {
 		t.Errorf("output = %q, want installed version + hash", out)
 	}
 	if _, err := os.Stat(filepath.Join(store, "registry.yaml")); err != nil {
@@ -114,7 +114,7 @@ func TestRunRegistryUpdateTamperedKeepsStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := filepath.Join(t.TempDir(), "store")
-	feedV1 := registryFeed("2.0.1", "2026-10-27", "", "")
+	feedV1 := registryFeed("2.0.2", "2026-10-27", "", "")
 	dir := t.TempDir()
 	feedPath := writeSignedFeed(t, dir, feedV1, priv)
 	if code, _, errOut := capture(t, func() int {
@@ -123,7 +123,7 @@ func TestRunRegistryUpdateTamperedKeepsStore(t *testing.T) {
 		t.Fatalf("first install exit = %d: %s", code, errOut)
 	}
 	// Tampered v2 (one byte changed after signing).
-	feedV2 := registryFeed("2.0.2", "2026-12-03", "2.0.1", sha256Hex(feedV1))
+	feedV2 := registryFeed("2.0.3", "2026-12-03", "2.0.2", sha256Hex(feedV1))
 	tampered := append([]byte(nil), feedV2...)
 	tampered[20] ^= 0x01
 	feedPath2 := writeSignedFeed(t, dir, tampered, priv)
@@ -149,7 +149,7 @@ func TestRunRegistryUpdateTamperedKeepsStore(t *testing.T) {
 }
 
 func TestRunRegistryUpdateMissingSig(t *testing.T) {
-	feed := registryFeed("2.0.1", "2026-10-27", "", "")
+	feed := registryFeed("2.0.2", "2026-10-27", "", "")
 	dir := t.TempDir()
 	feedPath := filepath.Join(dir, "registry.yaml")
 	if err := os.WriteFile(feedPath, feed, 0o644); err != nil {
@@ -170,7 +170,7 @@ func TestRunRegistryUpdateVerifyKey(t *testing.T) {
 	// W-16: a user-signed feed fails under the embedded key and
 	// verifies with --verify-key.
 	pub, priv := testKeypair(t)
-	feed := registryFeed("2.0.1", "2026-10-27", "", "")
+	feed := registryFeed("2.0.2", "2026-10-27", "", "")
 	dir := t.TempDir()
 	feedPath := writeSignedFeed(t, dir, feed, priv)
 	store := filepath.Join(t.TempDir(), "store")
@@ -192,14 +192,14 @@ func TestRunRegistryUpdateVerifyKey(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("user-signed with --verify-key: exit = %d, stderr = %q", code, errOut)
 	}
-	if !strings.Contains(out, "installed version 2.0.1") {
+	if !strings.Contains(out, "installed version 2.0.2") {
 		t.Errorf("output = %q", out)
 	}
 }
 
 func TestRunRegistryUpdateURL(t *testing.T) {
 	pub, priv := testKeypair(t)
-	feed := registryFeed("2.0.1", "2026-10-27", "", "")
+	feed := registryFeed("2.0.2", "2026-10-27", "", "")
 	sig := base64.StdEncoding.EncodeToString(ed25519.Sign(priv, feed)) + "\n"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -223,7 +223,7 @@ func TestRunRegistryUpdateURL(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("URL update exit = %d, stderr = %q", code, errOut)
 	}
-	if !strings.Contains(out, "installed version 2.0.1") {
+	if !strings.Contains(out, "installed version 2.0.2") {
 		t.Errorf("output = %q", out)
 	}
 }
@@ -262,17 +262,17 @@ func TestRunRegistryUpdateRollbackAndGap(t *testing.T) {
 		args = append(args, extra...)
 		return capture(t, func() int { return runRegistry(args) })
 	}
-	feedV2 := registryFeed("2.0.2", "2026-12-03", "2.0.1", "aaa")
+	feedV2 := registryFeed("2.0.3", "2026-12-03", "2.0.2", "aaa")
 	if code, _, errOut := install(feedV2); code != 0 {
 		t.Fatalf("install v2 exit = %d: %s", code, errOut)
 	}
 	// Rollback to a validly-signed older feed: refused, check 2.
-	feedV1 := registryFeed("2.0.1", "2026-10-27", "", "")
+	feedV1 := registryFeed("2.0.2", "2026-10-27", "", "")
 	if code, _, errOut := install(feedV1); code != 1 || !strings.Contains(errOut, "check 2") {
 		t.Fatalf("rollback exit = %d, stderr = %q, want 1 + check 2", code, errOut)
 	}
 	// Gap feed: refused without the flag, accepted with it.
-	feedV4 := registryFeed("2.0.4", "2026-12-03", "2.0.3", "deadbeef")
+	feedV4 := registryFeed("2.0.5", "2026-12-03", "2.0.4", "deadbeef")
 	if code, _, errOut := install(feedV4); code != 1 || !strings.Contains(errOut, "check 3") {
 		t.Fatalf("gap (no flag) exit = %d, stderr = %q, want 1 + check 3", code, errOut)
 	}
@@ -298,7 +298,7 @@ func TestRunRegistryUpdateScanInventory(t *testing.T) {
 	}
 	store := filepath.Join(t.TempDir(), "store")
 	dir := t.TempDir()
-	feedV1 := registryFeed("2.0.1", "2026-10-27", "", "")
+	feedV1 := registryFeed("2.0.2", "2026-10-27", "", "")
 	feedPath := writeSignedFeed(t, dir, feedV1, priv)
 	if code, _, errOut := capture(t, func() int {
 		return runRegistry([]string{"update", feedPath, "--store", store, "--verify-key", keyFile})
@@ -307,7 +307,7 @@ func TestRunRegistryUpdateScanInventory(t *testing.T) {
 	}
 	// Minimal scan whose inventory uses ALG-A (and ALG-B).
 	scanPath := filepath.Join(dir, "scan.json")
-	scanJSON := `{"root": "/tmp/x", "registry_version": "2.0.1", "findings": [{"algorithm": "ALG-A"}, {"algorithm": "ALG-B"}]}`
+	scanJSON := `{"root": "/tmp/x", "registry_version": "2.0.2", "findings": [{"algorithm": "ALG-A"}, {"algorithm": "ALG-B"}]}`
 	if err := os.WriteFile(scanPath, []byte(scanJSON), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -326,7 +326,7 @@ algorithms:
     confidence_source: "test"
     confidence_date: "2026-12-03"
     role: [key-establishment]
-`, "2.0.2", "2.0.2", "2026-12-03", "2.0.1", sha256Hex(feedV1)))
+`, "2.0.3", "2.0.3", "2026-12-03", "2.0.2", sha256Hex(feedV1)))
 	feedPath2 := writeSignedFeed(t, dir, feedV2, priv)
 	// With --scan: refused, check 5 names ALG-A, store keeps v1.
 	code, _, errOut := capture(t, func() int {
@@ -346,8 +346,8 @@ algorithms:
 	if code != 0 {
 		t.Fatalf("no --scan install exit = %d: %s", code, errOut)
 	}
-	if !strings.Contains(out, "installed version 2.0.2") {
-		t.Errorf("output = %q, want installed version 2.0.2", out)
+	if !strings.Contains(out, "installed version 2.0.3") {
+		t.Errorf("output = %q, want installed version 2.0.3", out)
 	}
 }
 
