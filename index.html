@@ -126,6 +126,20 @@ pqc registry update: refused: check 1 (signature): Ed25519 signature does not ve
 <p>Exit 1. The store still holds the good 2.0.2, and the failure is recorded in the store's <code>last_error</code>.</p>
 <div class="note"><strong>About this demo (v1.1):</strong> every line above is verbatim output of the <code>pqc</code> binary (version 1.1.0, commit <code>4a6dd17</code>), run 2026-12-04. The downgrade is simulated; the feed signature, the rescore, the alert, the de-dup and the refusal are real.</div>
 
+<h2 id="chain-check">v1.2 — the Chrome P-256 CA chain check</h2>
+<p>Chrome announced on Dec 3, 2026 that from <strong>Mar 15, 2027</strong> it rejects TLS chains to a Chrome Root Store root that include a P-256 CA key. The leaf key is fine — the blind spot was the chain above it, which the probe did not record. v1.2 walks every issuer-linked presented path (signature-verified, cross-sign branching included) and returns a dated verdict: <code>p256-ca</code> with the offending CA named, <code>clean</code> only when a complete path was actually seen, <code>unverified</code> when the chain was not fully presented — never a false clean.</p>
+<p>Dogfood against a local TLS server presenting leaf (P-256) ← P-256 intermediate ← P-384 root. Hybrid key exchange, P-256 leaf, clean on every pre-v1.2 check — and dated to break in Chrome:</p>
+<pre><code>$ pqc probe 127.0.0.1:18443
+127.0.0.1:18443: hybrid-first=X25519MLKEM768 hybrid-only=X25519MLKEM768 tls=1.3 cert-sig=ECDSA-SHA256 classification=hybrid
+  ca-chain: p256-ca — CN=Dogfood P256 Intermediate,O=Dogfood (ECDSA P-256 CA; Chrome rejects such chains from 2027-03-15)</code></pre>
+<p>Registry 2.0.2 carries the distrust date, and the real signed feed in the repo (<code>registry-2.0.2.yaml</code>, hash-chained to 2.0.1) installs and alerts through the watch when chain evidence was recorded under the old registry:</p>
+<pre><code>$ pqc registry update ./registry-2.0.2.yaml --store /tmp/pqc-dogfood/store
+pqc registry: installed version 2.0.2 (sha256 f7e34883…, key fingerprint ec5c297783e1f514) in /tmp/pqc-dogfood/store
+
+$ pqc watch --scan scan.json --state state --store store
+pqc watch: ALERT [Action] ca-distrust ECDSA-P256 (registry 2.0.2, feed date 2026-12-19): ca_distrust_after (none) -&gt; 2027-03-15; probed host(s) chain through a ECDSA-P256 CA: 127.0.0.1:18443 (CN=Dogfood P256 Intermediate,O=Dogfood); Chrome rejects such chains from 2027-03-15; agility 40 -&gt; 40 (Δ+0)</code></pre>
+<p>Honest limit: on the default embedded-registry path the 2027-03-15 exposure surfaces at probe/scan/report time; the watch alert fires when a distrust date arrives via feed after chain evidence was recorded, as here. Full verbatim run: <code>DEMO-v1.2.md</code> in the repo.</p>
+
 <h2>What makes it different</h2>
 <ul>
   <li><strong>CBOM-first.</strong> The output is a CycloneDX Cryptography Bill of Materials — a machine-readable inventory, not a pass/fail badge. The migration plan, agility score and board report are all derived from it.</li>
