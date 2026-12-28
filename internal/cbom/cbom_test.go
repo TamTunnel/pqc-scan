@@ -214,3 +214,25 @@ func TestBuildChainVerdictWithoutGroup(t *testing.T) {
 		}
 	}
 }
+
+// Windows root date: the CBOM probe description names Windows,
+// never Chrome, for a P-256 root stamp.
+func TestBuildProbeWindowsRootVerdict(t *testing.T) {
+	r := syntheticResult()
+	r.Probes[0].ChainStatus = "p256-ca"
+	r.Probes[0].P256CAs = []string{"CN=P256 Root"}
+	r.Probes[0].CADistrustAfter = "2027-02-23"
+	r.Probes[0].CADistrustProgram = "Microsoft Trusted Root Program (Windows)"
+	r.Probes[0].CARootDistrustAfter = "2027-02-23"
+	data, err := Build(r)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	s := string(data)
+	if !strings.Contains(s, "Windows removes trust in such P-256 roots from 2027-02-23") {
+		t.Errorf("CBOM missing Windows root wording")
+	}
+	if strings.Contains(s, "Chrome rejects") {
+		t.Errorf("CBOM must not attribute the Windows date to Chrome")
+	}
+}

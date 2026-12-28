@@ -63,7 +63,7 @@ func rescoreResult(stored model.ScanResult, reg *registry.Registry, oldReg *mode
 	if probes == nil {
 		probes = []model.ProbeResult{}
 	}
-	stampCADistrust(probes, reg)
+	stampCADistrust(probes, reg, model.LegacyAnchorEvidence(stored.Probes, stored.RegistryVersion))
 	mosca := score.Mosca(findings, reg.Model(), lifetime, migration)
 	agility := score.Agility(findings, probes, reg.Model())
 	pl := plan.Build(findings, mosca, agility, reg.Model())

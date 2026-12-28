@@ -43,8 +43,8 @@ import (
 	"github.com/tamtunnel/pqc-scan/internal/score"
 )
 
-// Version is the CLI version (v1.2: scanner + watch + CA chain check).
-const Version = "1.2.0"
+// Version is the CLI version (v1.3: + Windows P-256 root distrust date).
+const Version = "1.3.0"
 
 var (
 	stdout io.Writer = os.Stdout
@@ -55,7 +55,7 @@ func main() {
 	os.Exit(run(os.Args[1:]))
 }
 
-const usageText = `pqc — read-only post-quantum cryptography scanner (v1.2: scanner + watch + CA chain check)
+const usageText = `pqc — read-only post-quantum cryptography scanner (v1.3: scanner + watch + CA chain check incl. Windows P-256 root date)
 
 Usage:
   pqc scan <root> [--out dir] [--personal] [--policy file] [--lifetime N] [--migration N] [--hosts h1,h2] [--registry file]
@@ -316,7 +316,7 @@ func doScan(root string, lifetimeY, migrationY int, hosts []string, registryFile
 		}
 		probes = append(probes, pr)
 	}
-	stampCADistrust(probes, reg)
+	stampCADistrust(probes, reg, false)
 	// registry.Load returns the package's own *Registry (which embeds
 	// *model.Registry); score/plan take a *model.Registry, so pass
 	// reg.Model(). This is the one place the two types meet.
@@ -549,40 +549,91 @@ func runScan(args []string) int {
 	return 0
 }
 
-// stampCADistrust records the active registry's CA-distrust date on
-// each probe result whose recorded CA chain contains a CA
-// certificate using a distrusted algorithm (v1.2: ECDSA-P256,
-// 2027-03-15). The probe itself is registry-free — it records the
-// chain fact; the date is registry data, stamped here so scan,
-// probe, rescore and watch all cite the registry they ran under.
-// Generic over registry entries: any algorithm with a
-// ca_distrust_after date stamps matching chains, earliest date
-// first. A chain with no distrusted CA, or a registry with no
-// distrust entry, leaves the field empty — the date is never
-// invented in code.
-func stampCADistrust(probes []model.ProbeResult, reg *registry.Registry) {
+// stampCADistrust records the active registry's CA-distrust dates
+// on each probe result whose recorded CA chain contains a CA
+// certificate using a distrusted algorithm. Two dates can apply:
+// ca_distrust_after (any CA in the chain — Chrome, ECDSA-P256,
+// 2027-03-15) and ca_root_distrust_after (ROOT certificates only —
+// Microsoft Trusted Root Program / Windows, ECDSA P-256 roots,
+// 2027-02-23). A P-256 intermediate under a non-P-256 root stamps
+// only the Chrome date; a P-256 root stamps the earlier Windows
+// date; a chain with both stamps the earliest. CADistrustAfter
+// carries that earliest date and CADistrustProgram names its
+// programme; CARootDistrustAfter keeps the root date separately.
+// The probe itself is registry-free — it records the chain fact;
+// the dates are registry data, stamped here so scan, probe,
+// rescore and watch all cite the registry they ran under. A chain
+// with no distrusted CA, or a registry with no applicable entry,
+// leaves the fields empty — a date is never invented in code.
+func stampCADistrust(probes []model.ProbeResult, reg *registry.Registry, legacyAnchor bool) {
 	if reg == nil {
 		return
 	}
-	dates := map[string]string{}
+	type distrust struct{ anyCA, anyProgram, rootOnly, rootProgram string }
+	dates := map[string]distrust{}
 	for _, e := range reg.Algorithms {
-		if e.CADistrustAfter != "" {
-			dates[e.ID] = e.CADistrustAfter
+		if e.CADistrustAfter != "" || e.CARootDistrustAfter != "" {
+			dates[e.ID] = distrust{e.CADistrustAfter, programmeName(e.CADistrustSource, "Chrome Root Program"),
+				e.CARootDistrustAfter, programmeName(e.CARootDistrustSource, "Microsoft Trusted Root Program (Windows)")}
 		}
 	}
 	for i := range probes {
 		probes[i].CADistrustAfter = ""
+		probes[i].CADistrustProgram = ""
+		probes[i].CARootDistrustAfter = ""
 		for _, cc := range probes[i].CAChain {
 			// On-chain CA certs only: a stray presented cert is
 			// evidence, not exposure, and must not date the host.
 			if !cc.OnChain || (!cc.IsCA && !cc.TrustAnchor) {
 				continue
 			}
-			if d, ok := dates[cc.KeyAlgorithm]; ok &&
-				(probes[i].CADistrustAfter == "" || d < probes[i].CADistrustAfter) {
-				probes[i].CADistrustAfter = d
+			d, ok := dates[cc.KeyAlgorithm]
+			if !ok {
+				continue
+			}
+			if d.anyCA != "" {
+				stampEarliest(&probes[i], d.anyCA, d.anyProgram)
+			}
+			// Root-only date: the offending cert must BE the
+			// root (self-signed; legacy anchor fallback only
+			// for pre-self_signed scans). A locally-trusted
+			// intermediate is an anchor, not a root, and
+			// never stamps it.
+			if d.rootOnly != "" && cc.IsRootForEvidence(legacyAnchor) {
+				if probes[i].CARootDistrustAfter == "" || d.rootOnly < probes[i].CARootDistrustAfter {
+					probes[i].CARootDistrustAfter = d.rootOnly
+				}
+				stampEarliest(&probes[i], d.rootOnly, d.rootProgram)
 			}
 		}
+	}
+}
+
+// programmeName derives the stamped programme label from the
+// registry entry's own source, so a custom --registry date is
+// attributed to its recorded programme, never dressed as Chrome
+// or Microsoft. The embedded registry's sources name Chrome /
+// Microsoft and map to the canonical labels.
+func programmeName(source, canonical string) string {
+	switch {
+	case strings.Contains(source, "Microsoft"):
+		return "Microsoft Trusted Root Program (Windows)"
+	case strings.Contains(source, "Chrome"):
+		return "Chrome Root Program"
+	case strings.TrimSpace(source) != "":
+		return strings.TrimSpace(source)
+	default:
+		return canonical
+	}
+}
+
+// stampEarliest records date/programme on the probe when it is
+// earlier than the date already stamped. Equal dates keep the
+// first programme stamped (any-CA is considered first).
+func stampEarliest(pr *model.ProbeResult, date, program string) {
+	if pr.CADistrustAfter == "" || date < pr.CADistrustAfter {
+		pr.CADistrustAfter = date
+		pr.CADistrustProgram = program
 	}
 }
 
@@ -615,7 +666,7 @@ func runProbe(args []string) int {
 	// somehow fails to load, the chain fact still prints — undated,
 	// with a warning — rather than not at all.
 	if reg, err := registry.Load(); err == nil {
-		stampCADistrust(results, reg)
+		stampCADistrust(results, reg, false)
 	} else {
 		fmt.Fprintf(stderr, "pqc probe: warning: embedded registry failed to load (%v); CA-distrust dates unavailable\n", err)
 	}
@@ -650,29 +701,27 @@ func chainLine(pr model.ProbeResult) string {
 	switch pr.ChainStatus {
 	case "p256-ca":
 		line := "p256-ca — " + strings.Join(pr.P256CAs, ", ") + " (ECDSA P-256 CA"
-		if pr.CADistrustAfter != "" {
-			line += "; Chrome rejects such chains from " + pr.CADistrustAfter
-			if pr.ChainPresentedOnly {
-				line += " if the CA is in Chrome's root store"
-			}
+		if phrase := pr.DistrustPhrase(); phrase != "" {
+			line += "; " + phrase
 		}
 		line += ")"
 		if pr.ChainNote != "" {
 			line += "; " + pr.ChainNote
 		}
 		return line
-	case "clean":
+	case "clean", "unverified":
 		// Clean is never silent about seen P-256 evidence: a dirty
-		// alternate path or stray cert lives in the note.
+		// alternate path or stray cert lives in the note, and a
+		// stamped alternate-path distrust date renders here too —
+		// the surfaces must agree with scan.json and watch.
+		line := pr.ChainStatus
 		if pr.ChainNote != "" {
-			return "clean — " + pr.ChainNote
+			line += " — " + pr.ChainNote
 		}
-		return "clean"
-	case "unverified":
-		if pr.ChainNote != "" {
-			return "unverified — " + pr.ChainNote
+		if phrase := pr.DistrustPhrase(); phrase != "" {
+			line += " (alternate path: " + phrase + ")"
 		}
-		return "unverified"
+		return line
 	}
 	return ""
 }

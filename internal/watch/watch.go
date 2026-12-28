@@ -65,6 +65,16 @@ const (
 	// confidence source. The Detail names the hosts and CA
 	// subjects from the stored probe evidence.
 	AlertCADistrust = "ca-distrust"
+	// AlertCARootDistrust: the root-only counterpart (Microsoft
+	// Trusted Root Program removing trust in ECDSA P-256 ROOT
+	// certificates, 2027-02-23). A distinct type, not a second
+	// ca-distrust alert: dedup is keyed by (type, version,
+	// affected set), so two same-type alerts for one algorithm
+	// in one feed would dedupe into one and the earlier Windows
+	// date could be swallowed by the Chrome alert. Exposure is
+	// root certs only — an intermediate-only chain never alerts
+	// here.
+	AlertCARootDistrust = "ca-root-distrust"
 	// AlertVerificationGap is a first-class alert for an unverified
 	// transition prefix (P1, judge r5): the recorded transition
 	// from the stored scan's registry version to the active
@@ -744,42 +754,64 @@ func DecideAlerts(in DecideInput) ([]Alert, error) {
 		alerts = append(alerts, a)
 	}
 
-	// CA-distrust alerts (v1.2): an entry that gained a
-	// ca_distrust_after date, or whose date moved earlier, alerts
-	// when the stored scan's probed hosts chain through a CA
-	// certificate using that algorithm. Unlike the per-algorithm
-	// alerts above this does not require the algorithm in the
-	// findings or the plan — the exposure lives in the probe chain
-	// evidence, and a host can break in Chrome with no ECDSA-P256
-	// finding anywhere in the code inventory. It is also not
-	// subsumed by a family event: different fact, different fix
-	// (re-issue under a non-distrusted CA). A date moved later or
-	// removed is an improvement and never alerts. Stored scans
-	// from before v1.2 carry no chain evidence and cannot alert —
-	// the host needs a re-probe; watch never invents chain data.
+	// CA-distrust alerts (v1.2 any-CA / Windows root-only): an
+	// entry that gained a distrust date, or whose date moved
+	// earlier, alerts when the stored scan's probed hosts chain
+	// through a CA certificate using that algorithm — for the
+	// root-only date, through a ROOT certificate using it.
+	// Unlike the per-algorithm alerts above this does not require
+	// the algorithm in the findings or the plan — the exposure
+	// lives in the probe chain evidence, and a host can break
+	// with no ECDSA-P256 finding anywhere in the code inventory.
+	// It is also not subsumed by a family event: different fact,
+	// different fix (re-issue under a non-distrusted CA). A date
+	// moved later or removed is an improvement and never alerts.
+	// Stored scans from before v1.2 carry no chain evidence and
+	// cannot alert — the host needs a re-probe; watch never
+	// invents chain data. Reachability limit, same for both
+	// dates: on the embedded-registry path the exposure surfaces
+	// at probe/scan/report time; the watch alert fires when the
+	// date arrives via a signed feed after evidence was recorded.
 	for _, c := range in.Changes {
-		if c.Kind == "removed" || c.CADistrustAfter == "" {
+		if c.Kind == "removed" {
 			continue
 		}
-		if c.Kind == "changed" {
-			fc, ok := fieldChange(c, "ca_distrust_after")
-			if !ok || fc.New == "" || (fc.Old != "" && fc.New >= fc.Old) {
-				continue // unchanged, removed, or moved later
+		for _, d := range []struct {
+			field, after, source, announced, alertType string
+			rootOnly                                   bool
+		}{
+			{"ca_distrust_after", c.CADistrustAfter, c.CADistrustSource, c.CADistrustAnnounced, AlertCADistrust, false},
+			{"ca_root_distrust_after", c.CARootDistrustAfter, c.CARootDistrustSource, c.CARootDistrustAnnounced, AlertCARootDistrust, true},
+		} {
+			if d.after == "" {
+				continue
 			}
+			if c.Kind == "changed" {
+				fc, ok := fieldChange(c, d.field)
+				if !ok || fc.New == "" || (fc.Old != "" && fc.New >= fc.Old) {
+					continue // unchanged, removed, or moved later
+				}
+			}
+			hosts := distrustExposure(in.NewResult.Probes, c.Algorithm, d.rootOnly,
+				model.LegacyAnchorEvidence(in.OldResult.Probes, in.OldResult.RegistryVersion))
+			if len(hosts) == 0 {
+				continue // no probed host chains through such a CA
+			}
+			a, err := NewAlert(d.alertType, SeverityAction, newVersion, in.FeedDate,
+				[]string{c.Algorithm}, c.Family, agilityBefore, agilityAfter,
+				d.source, d.announced)
+			if err != nil {
+				return nil, err
+			}
+			if d.rootOnly {
+				a.Detail = fmt.Sprintf("ca_root_distrust_after %s; probed host(s) chain through a %s root CA: %s; Windows removes trust in such P-256 roots from %s",
+					distrustMove(c, d.field, d.after), c.Algorithm, strings.Join(hosts, ", "), d.after)
+			} else {
+				a.Detail = fmt.Sprintf("ca_distrust_after %s; probed host(s) chain through a %s CA: %s; Chrome rejects such chains from %s",
+					distrustMove(c, d.field, d.after), c.Algorithm, strings.Join(hosts, ", "), d.after)
+			}
+			alerts = append(alerts, a)
 		}
-		hosts := distrustExposure(in.NewResult.Probes, c.Algorithm)
-		if len(hosts) == 0 {
-			continue // no probed host chains through such a CA
-		}
-		a, err := NewAlert(AlertCADistrust, SeverityAction, newVersion, in.FeedDate,
-			[]string{c.Algorithm}, c.Family, agilityBefore, agilityAfter,
-			c.CADistrustSource, c.CADistrustAnnounced)
-		if err != nil {
-			return nil, err
-		}
-		a.Detail = fmt.Sprintf("ca_distrust_after %s; probed host(s) chain through a %s CA: %s; Chrome rejects such chains from %s",
-			distrustMove(c), c.Algorithm, strings.Join(hosts, ", "), c.CADistrustAfter)
-		alerts = append(alerts, a)
 	}
 
 	// Agility drop attributable to the registry change: the re-scores
@@ -901,15 +933,22 @@ func DecideAlerts(in DecideInput) ([]Alert, error) {
 // probed host whose recorded CA chain contains a CA certificate
 // using algID, sorted by host with subjects sorted and deduplicated.
 // Only IsCA certificates count — the same offender rule as the
-// probe's chain check. Probes with no chain evidence (pre-v1.2
-// scans, handshake errors) never match.
-func distrustExposure(probes []model.ProbeResult, algID string) []string {
+// probe's chain check. With rootOnly, only root certificates
+// (self-signed; legacy anchor fallback for pre-self_signed scans)
+// count: the Windows date names roots, and an intermediate-only
+// chain — including a locally-trusted intermediate acting as
+// trust anchor — must not alert on it. Probes with no chain evidence (pre-v1.2 scans, handshake
+// errors) never match.
+func distrustExposure(probes []model.ProbeResult, algID string, rootOnly, legacyAnchor bool) []string {
 	byHost := map[string]map[string]bool{}
 	for _, p := range probes {
 		for _, cc := range p.CAChain {
 			// On-chain CA certs only: stray/alternate evidence
 			// must not fabricate exposure the verdict denied.
 			if !cc.OnChain || (!cc.IsCA && !cc.TrustAnchor) || cc.KeyAlgorithm != algID {
+				continue
+			}
+			if rootOnly && !cc.IsRootForEvidence(legacyAnchor) {
 				continue
 			}
 			if byHost[p.Host] == nil {
@@ -935,15 +974,15 @@ func distrustExposure(probes []model.ProbeResult, algID string) []string {
 	return out
 }
 
-// distrustMove renders the ca_distrust_after move for the alert
-// Detail: "(none) -> 2027-03-15" for a newly added date (including
-// a newly added algorithm), "2027-06-01 -> 2027-03-15" for a date
-// moved earlier.
-func distrustMove(c registry.RegistryChange) string {
-	if fc, ok := fieldChange(c, "ca_distrust_after"); ok && fc.Old != "" {
+// distrustMove renders a distrust-date move for the alert Detail:
+// "(none) -> 2027-03-15" for a newly added date (including a newly
+// added algorithm), "2027-06-01 -> 2027-03-15" for a date moved
+// earlier. field/after select the any-CA or root-only date.
+func distrustMove(c registry.RegistryChange, field, after string) string {
+	if fc, ok := fieldChange(c, field); ok && fc.Old != "" {
 		return fc.Old + " -> " + fc.New
 	}
-	return "(none) -> " + c.CADistrustAfter
+	return "(none) -> " + after
 }
 
 // aggregateProvenance cites the confidence sources of the registry
