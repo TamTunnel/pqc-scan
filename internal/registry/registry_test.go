@@ -10,8 +10,8 @@ func TestLoadRealRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load() failed: %v", err)
 	}
-	if reg.Version != "2.0.2" {
-		t.Fatalf("Version = %q, want %q", reg.Version, "2.0.2")
+	if reg.Version != "2.0.3" {
+		t.Fatalf("Version = %q, want %q", reg.Version, "2.0.3")
 	}
 	if reg.Model() == nil {
 		t.Fatal("Model() returned nil")
@@ -30,9 +30,20 @@ func TestLoadRealRegistry(t *testing.T) {
 		t.Errorf("ECDSA-P256 distrust = after %q announced %q source %q, want 2027-03-15 / 2026-12-03 / Chrome…",
 			p256.CADistrustAfter, p256.CADistrustAnnounced, p256.CADistrustSource)
 	}
+	// Windows root date: ECDSA-P256 also carries the root-only
+	// Microsoft date, earlier than Chrome's; no other entry
+	// carries either distrust date.
+	if p256.CARootDistrustAfter != "2027-02-23" || p256.CARootDistrustAnnounced != "2026-12-04" ||
+		!strings.Contains(p256.CARootDistrustSource, "Microsoft Trusted Root Program") {
+		t.Errorf("ECDSA-P256 root distrust = after %q announced %q source %q, want 2027-02-23 / 2026-12-04 / Microsoft…",
+			p256.CARootDistrustAfter, p256.CARootDistrustAnnounced, p256.CARootDistrustSource)
+	}
 	for _, e := range reg.Algorithms {
 		if e.ID != "ECDSA-P256" && e.CADistrustAfter != "" {
 			t.Errorf("%s unexpectedly carries ca_distrust_after %q", e.ID, e.CADistrustAfter)
+		}
+		if e.ID != "ECDSA-P256" && e.CARootDistrustAfter != "" {
+			t.Errorf("%s unexpectedly carries ca_root_distrust_after %q", e.ID, e.CARootDistrustAfter)
 		}
 	}
 }
@@ -273,6 +284,12 @@ func TestCADistrustValidation(t *testing.T) {
 		{"malformed announced date", "    ca_distrust_after: \"2027-03-15\"\n    ca_distrust_source: \"Chrome\"\n    ca_distrust_announced: \"Dec 3 2026\"\n", true},
 		{"announced after distrust date", "    ca_distrust_after: \"2027-03-15\"\n    ca_distrust_source: \"Chrome\"\n    ca_distrust_announced: \"2027-04-01\"\n", true},
 		{"whitespace-only source", "    ca_distrust_after: \"2027-03-15\"\n    ca_distrust_source: \"  \"\n    ca_distrust_announced: \"2026-12-03\"\n", true},
+		{"root date complete provenance", "    ca_root_distrust_after: \"2027-02-23\"\n    ca_root_distrust_source: \"Microsoft Trusted Root Program announcement 2026-12-04\"\n    ca_root_distrust_announced: \"2026-12-04\"\n", false},
+		{"root date without source", "    ca_root_distrust_after: \"2027-02-23\"\n    ca_root_distrust_announced: \"2026-12-04\"\n", true},
+		{"root date without announced", "    ca_root_distrust_after: \"2027-02-23\"\n    ca_root_distrust_source: \"Microsoft\"\n", true},
+		{"root source without date", "    ca_root_distrust_source: \"Microsoft\"\n", true},
+		{"root announced after root date", "    ca_root_distrust_after: \"2027-02-23\"\n    ca_root_distrust_source: \"Microsoft\"\n    ca_root_distrust_announced: \"2027-03-01\"\n", true},
+		{"malformed root date", "    ca_root_distrust_after: \"2027-2-23\"\n    ca_root_distrust_source: \"Microsoft\"\n    ca_root_distrust_announced: \"2026-12-04\"\n", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -286,7 +303,7 @@ func TestCADistrustValidation(t *testing.T) {
 			if err != nil {
 				t.Fatalf("refused: %v", err)
 			}
-			if tc.fields != "" && reg.Algorithms[0].CADistrustAfter != "2027-03-15" {
+			if strings.Contains(tc.fields, "ca_distrust_after") && reg.Algorithms[0].CADistrustAfter != "2027-03-15" {
 				t.Fatalf("CADistrustAfter = %q, want 2027-03-15", reg.Algorithms[0].CADistrustAfter)
 			}
 		})

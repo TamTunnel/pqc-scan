@@ -1,6 +1,6 @@
 {
   "root": ".",
-  "registry_version": "2.0.2",
+  "registry_version": "2.0.3",
   "findings": [
     {
       "id": "code|Ed25519|cmd/pqc/run_registry_test.go|4",
@@ -148,7 +148,7 @@
       "call_site": "elliptic.P256",
       "curve": "P-256",
       "confidence": 0.6,
-      "evidence": "line 7: import crypto/elliptic (import only); line 520: elliptic.P256; line 524: elliptic.P256",
+      "evidence": "line 7: import crypto/elliptic (import only); line 541: elliptic.P256; line 545: elliptic.P256",
       "is_test": false,
       "family": "classical",
       "status": "quantum-vulnerable"
@@ -163,7 +163,7 @@
       "library": "crypto/ecdsa",
       "call_site": "ecdsa.PublicKey",
       "confidence": 0.6,
-      "evidence": "line 5: import crypto/ecdsa (import only); line 516: ecdsa.PublicKey; line 535: ecdsa.PublicKey",
+      "evidence": "line 5: import crypto/ecdsa (import only); line 537: ecdsa.PublicKey; line 556: ecdsa.PublicKey",
       "is_test": false,
       "family": "classical",
       "status": "quantum-vulnerable"
@@ -178,7 +178,7 @@
       "library": "crypto/ed25519",
       "call_site": "ed25519.PublicKey",
       "confidence": 0.9,
-      "evidence": "line 6: import crypto/ed25519 (import only); line 547: ed25519.PublicKey",
+      "evidence": "line 6: import crypto/ed25519 (import only); line 568: ed25519.PublicKey",
       "is_test": false,
       "family": "classical",
       "status": "quantum-vulnerable"
@@ -193,7 +193,7 @@
       "library": "crypto/rsa",
       "call_site": "rsa.PublicKey",
       "confidence": 0.6,
-      "evidence": "line 8: import crypto/rsa (import only); line 545: rsa.PublicKey",
+      "evidence": "line 8: import crypto/rsa (import only); line 566: rsa.PublicKey",
       "is_test": false,
       "family": "classical",
       "status": "quantum-vulnerable"
@@ -209,7 +209,7 @@
       "call_site": "elliptic.P384",
       "curve": "P-384",
       "confidence": 0.6,
-      "evidence": "line 7: import crypto/elliptic (import only); line 101: elliptic.P384; line 101: elliptic.P256; line 121: elliptic.P256; line 121: elliptic.P384; line 129: elliptic.P384; line 144: elliptic.P256; line 144: elliptic.P384; line 154: elliptic.P384; line 178: elliptic.P384; line 178: elliptic.P256; line 192: elliptic.P384; +48 more lines",
+      "evidence": "line 7: import crypto/elliptic (import only); line 101: elliptic.P384; line 101: elliptic.P256; line 121: elliptic.P256; line 121: elliptic.P384; line 129: elliptic.P384; line 144: elliptic.P256; line 144: elliptic.P384; line 154: elliptic.P384; line 178: elliptic.P384; line 178: elliptic.P256; line 192: elliptic.P384; +57 more lines",
       "is_test": true,
       "family": "classical",
       "status": "quantum-vulnerable"
@@ -1481,7 +1481,7 @@
       }
     ],
     "single_family_concentrated": true,
-    "registry_version": "2.0.2"
+    "registry_version": "2.0.3"
   },
   "skipped_files": [
     {
@@ -1492,7 +1492,7 @@
   "skipped_dirs": [
     {
       "dir": ".git",
-      "files": 410
+      "files": 454
     }
   ]
 }

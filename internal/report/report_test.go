@@ -190,3 +190,30 @@ func TestReportCleanNoteRendered(t *testing.T) {
 		t.Errorf("HTML dropped the clean note")
 	}
 }
+
+// Windows root date renders with Microsoft wording in the probe
+// table; a mixed root/intermediate scan labels the exposure
+// sentence's earliest phrase instead of applying it to all hosts.
+func TestReportWindowsRootVerdict(t *testing.T) {
+	r := syntheticResult()
+	r.Probes = []model.ProbeResult{
+		{Host: "root.example", HybridFirstGroup: "X25519MLKEM768", HybridOnlyGroup: "X25519MLKEM768",
+			Classification: "hybrid", ChainStatus: "p256-ca",
+			P256CAs: []string{"CN=P256 Root"}, CADistrustAfter: "2027-02-23",
+			CADistrustProgram: "Microsoft Trusted Root Program (Windows)", CARootDistrustAfter: "2027-02-23"},
+		{Host: "inter.example", HybridFirstGroup: "X25519MLKEM768", HybridOnlyGroup: "X25519MLKEM768",
+			Classification: "hybrid", ChainStatus: "p256-ca",
+			P256CAs: []string{"CN=P256 Inter"}, CADistrustAfter: "2027-03-15",
+			CADistrustProgram: "Chrome Root Program"},
+	}
+	md := Markdown(r)
+	for _, want := range []string{
+		"P-256 CA: CN=P256 Root (Windows removes trust in such P-256 roots from 2027-02-23)",
+		"P-256 CA: CN=P256 Inter (Chrome rejects such chains from 2027-03-15)",
+		"(earliest: Windows removes trust in such P-256 roots from 2027-02-23; per-host dates in the probe table)",
+	} {
+		if !strings.Contains(md, want) {
+			t.Errorf("Markdown missing %q", want)
+		}
+	}
+}

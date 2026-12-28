@@ -61,12 +61,30 @@ type ProbeResult struct {
 	// public key is ECDSA P-256. The leaf is never listed — Chrome
 	// distrusts CA keys, not subscriber keys.
 	P256CAs []string `json:"p256_cas,omitempty"`
-	// CADistrustAfter is the registry's ca_distrust_after date for
-	// ECDSA-P256, stamped from the active registry at scan/probe/
-	// rescore time (the probe itself is registry-free). Empty when
-	// the active registry carries no distrust entry — the P-256 CA
-	// fact stands, the date is honestly unknown.
+	// CADistrustAfter is the EARLIEST applicable CA-distrust date
+	// stamped from the active registry at scan/probe/rescore time
+	// (the probe itself is registry-free). Until v1.2 it was only
+	// Chrome's ca_distrust_after (any P-256 CA in the chain,
+	// 2027-03-15); since the Windows root date landed it is the
+	// earlier of that and ca_root_distrust_after (P-256 ROOT only,
+	// Microsoft Trusted Root Program, 2027-02-23) when the chain's
+	// offending CA is the root. CADistrustProgram names which
+	// programme's date won, so renderers never attribute a Windows
+	// date to Chrome. Empty when the active registry carries no
+	// applicable distrust entry — the P-256 CA fact stands, the
+	// date is honestly unknown.
 	CADistrustAfter string `json:"ca_distrust_after,omitempty"`
+	// CADistrustProgram is the root programme whose date
+	// CADistrustAfter carries: "Chrome Root Program" or
+	// "Microsoft Trusted Root Program (Windows)". Empty on
+	// pre-Windows-date scans, which render as Chrome (the only
+	// date those scans could carry).
+	CADistrustProgram string `json:"ca_distrust_program,omitempty"`
+	// CARootDistrustAfter is the registry's ca_root_distrust_after
+	// date when it applies to this chain (offending CA is the
+	// root), recorded even when an earlier any-CA date wins
+	// CADistrustAfter, so consumers keep both facts.
+	CARootDistrustAfter string `json:"ca_root_distrust_after,omitempty"`
 	// ChainNote records the honest limit of the chain verdict:
 	// incomplete presented chain, clean alternate path, private-PKI
 	// caveat. Empty when the verdict needs no qualification.
@@ -77,6 +95,37 @@ type ProbeResult struct {
 	// qualify the Chrome wording (the CA may not be in Chrome's
 	// root store at all — private PKI).
 	ChainPresentedOnly bool `json:"chain_presented_only,omitempty"`
+}
+
+// DistrustPhrase renders the stamped distrust date with the
+// programme that owns it, for every renderer (probe line, report,
+// CBOM) so they can never drift apart or attribute a Windows date
+// to Chrome. Empty when no date is stamped. A scan recorded before
+// the Windows date carries no programme and renders as Chrome —
+// the only date it could carry. Presented-only verdicts carry the
+// root-store qualifier: the chain was never verified to a trust
+// anchor, so the CA may not be in that programme at all.
+func (p ProbeResult) DistrustPhrase() string {
+	if p.CADistrustAfter == "" {
+		return ""
+	}
+	if strings.Contains(p.CADistrustProgram, "Microsoft") || strings.Contains(p.CADistrustProgram, "Windows") {
+		s := "Windows removes trust in such P-256 roots from " + p.CADistrustAfter
+		if p.ChainPresentedOnly {
+			s += " if the root is in the Microsoft Trusted Root Program"
+		}
+		return s
+	}
+	if p.CADistrustProgram != "" && !strings.Contains(p.CADistrustProgram, "Chrome") {
+		// A custom registry's programme: name it as recorded,
+		// never dress it as Chrome or Microsoft.
+		return p.CADistrustProgram + " distrusts such chains from " + p.CADistrustAfter
+	}
+	s := "Chrome rejects such chains from " + p.CADistrustAfter
+	if p.ChainPresentedOnly {
+		s += " if the CA is in Chrome's root store"
+	}
+	return s
 }
 
 // ChainCert is one CA certificate above the leaf, as presented by
@@ -94,6 +143,16 @@ type ChainCert struct {
 	// a CA by construction; watch/stamp matching treats
 	// IsCA || TrustAnchor as "CA certificate".
 	TrustAnchor bool `json:"trust_anchor,omitempty"`
+	// SelfSigned marks a certificate whose subject is its issuer
+	// and whose self-signature verifies — a root certificate as
+	// presented, whether or not this machine trusts it. Root-only
+	// distrust dates (Windows, 2027-02-23) apply to TrustAnchor
+	// || SelfSigned certs: a presented P-256 root that is not in
+	// the local store is still a root, and stamping it with only
+	// the later any-CA date would understate the deadline.
+	// Pre-Windows-date scans lack the field; their verified roots
+	// still match via TrustAnchor.
+	SelfSigned bool `json:"self_signed,omitempty"`
 	// OnChain marks a certificate that is on an issuer-linked
 	// presented path or a verified path for this host. Presented
 	// certs on no path (strays) are recorded with OnChain false:
@@ -101,6 +160,43 @@ type ChainCert struct {
 	// requires OnChain, so a stray cannot fabricate an alert.
 	OnChain  bool   `json:"on_chain,omitempty"`
 	NotAfter string `json:"not_after,omitempty"` // YYYY-MM-DD
+}
+
+// IsRoot reports whether this certificate IS a root: self-signed
+// (subject == issuer, self-signature verifies). Local trust does
+// NOT make a certificate a root — a P-256 intermediate installed
+// in the local store terminates the verified path as a trust
+// anchor, but Windows' root-only date does not apply to it, so
+// TrustAnchor alone must never stamp it. Root-only distrust
+// dates apply exactly to self-signed certs.
+func (c ChainCert) IsRoot() bool { return c.SelfSigned }
+
+// IsRootForEvidence is IsRoot plus the legacy migration rule:
+// scans recorded before self_signed evidence existed (registry
+// before 2.0.3, no self_signed cert anywhere in the scan) carry
+// only trust_anchor for their verified roots, so anchor counts
+// as root there. That can overstate a locally-trusted
+// intermediate in an old scan; a re-probe records self_signed
+// and resolves it. New-format evidence never uses the fallback.
+func (c ChainCert) IsRootForEvidence(legacyAnchor bool) bool {
+	return c.SelfSigned || (legacyAnchor && c.TrustAnchor)
+}
+
+// LegacyAnchorEvidence reports whether a stored scan's chain
+// evidence predates self_signed recording, so the anchor-as-root
+// fallback in IsRootForEvidence applies.
+func LegacyAnchorEvidence(probes []ProbeResult, scanRegistryVersion string) bool {
+	if scanRegistryVersion >= "2.0.3" {
+		return false
+	}
+	for _, p := range probes {
+		for _, cc := range p.CAChain {
+			if cc.SelfSigned {
+				return false // new-format evidence, whatever registry it ran under
+			}
+		}
+	}
+	return true
 }
 
 // SkippedFile is one file the scanner could not or did not read, so a
@@ -168,12 +264,23 @@ type AlgorithmEntry struct {
 	// announcement date are required provenance when it is set —
 	// the strict parser refuses a sourceless distrust date, the
 	// same rule as confidence without a source.
-	CADistrustAfter       string                 `yaml:"ca_distrust_after,omitempty" json:"ca_distrust_after,omitempty"`
-	CADistrustSource      string                 `yaml:"ca_distrust_source,omitempty" json:"ca_distrust_source,omitempty"`
-	CADistrustAnnounced   string                 `yaml:"ca_distrust_announced,omitempty" json:"ca_distrust_announced,omitempty"`
-	ReplacementCandidates []ReplacementCandidate `yaml:"replacement_candidates,omitempty" json:"replacement_candidates,omitempty"`
-	SwapCost              string                 `yaml:"swap_cost,omitempty" json:"swap_cost,omitempty"` // config | code | firmware | hardware | vendor
-	SizeNotes             string                 `yaml:"size_notes,omitempty" json:"size_notes,omitempty"`
+	CADistrustAfter     string `yaml:"ca_distrust_after,omitempty" json:"ca_distrust_after,omitempty"`
+	CADistrustSource    string `yaml:"ca_distrust_source,omitempty" json:"ca_distrust_source,omitempty"`
+	CADistrustAnnounced string `yaml:"ca_distrust_announced,omitempty" json:"ca_distrust_announced,omitempty"`
+	// CARootDistrustAfter is the root-only counterpart: the date
+	// from which a root program removes trust in ROOT
+	// certificates using this algorithm (Microsoft Trusted Root
+	// Program, ECDSA P-256 roots, 2027-02-23). It applies only
+	// when the offending CA is the chain's root — a P-256
+	// intermediate under a non-P-256 root is untouched by it and
+	// still breaks on the any-CA date above. Same provenance
+	// rule: source and announcement date required when set.
+	CARootDistrustAfter     string                 `yaml:"ca_root_distrust_after,omitempty" json:"ca_root_distrust_after,omitempty"`
+	CARootDistrustSource    string                 `yaml:"ca_root_distrust_source,omitempty" json:"ca_root_distrust_source,omitempty"`
+	CARootDistrustAnnounced string                 `yaml:"ca_root_distrust_announced,omitempty" json:"ca_root_distrust_announced,omitempty"`
+	ReplacementCandidates   []ReplacementCandidate `yaml:"replacement_candidates,omitempty" json:"replacement_candidates,omitempty"`
+	SwapCost                string                 `yaml:"swap_cost,omitempty" json:"swap_cost,omitempty"` // config | code | firmware | hardware | vendor
+	SizeNotes               string                 `yaml:"size_notes,omitempty" json:"size_notes,omitempty"`
 }
 
 // MoscaScore is the per-finding risk. Deadline is always 2030/2035;
