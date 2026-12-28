@@ -212,7 +212,7 @@ func AnalyzeChain(presented []*x509.Certificate, verified [][]*x509.Certificate,
 		status = ChainClean
 	default:
 		status = ChainUnverified
-		notes = append(notes, "presented chain does not reach a trusted root and no verified path is available; the root CA key was not seen")
+		notes = append(notes, "presented chain does not reach a trusted root and no verified path is available; no trusted root CA key was seen")
 	}
 	if capped && status != ChainP256CA {
 		notes = append(notes, "too many cross-signed presented paths to enumerate; verdict is fail-closed on partial enumeration")
@@ -468,13 +468,34 @@ func chainEvidence(named []offender, presentedCAs []*x509.Certificate, verified 
 			KeyAlgorithm: keyAlgorithm(c.PublicKey),
 			IsCA:         c.IsCA,
 			TrustAnchor:  roots[key],
-			OnChain:      onChain[key],
+			// A root is a root whether or not this machine
+			// trusts it: subject == issuer with a verifying
+			// self-signature. Verified directly, not via
+			// CheckSignatureFrom, whose IsCA/KeyUsage
+			// requirements would exclude BC-less true roots.
+			// Same-name rekey intermediates fail the
+			// signature check and do not count. Root-only
+			// distrust dates (Windows) key off SelfSigned
+			// alone — a locally-trusted intermediate is a
+			// trust anchor, not a root.
+			SelfSigned: bytes.Equal(c.RawSubject, c.RawIssuer) &&
+				c.CheckSignature(c.SignatureAlgorithm, c.RawTBSCertificate, c.Signature) == nil,
+			OnChain: onChain[key],
 		}
 		if !c.NotAfter.IsZero() {
 			cc.NotAfter = c.NotAfter.UTC().Format("2006-01-02")
 		}
 		index[key] = len(out)
 		out = append(out, cc)
+	}
+	// Root offenders first: under the evidence cap, dropping the
+	// root would silently understate the stamped deadline from
+	// the Windows root date to Chrome's later any-CA date.
+	for _, o := range named {
+		if bytes.Equal(o.cert.RawSubject, o.cert.RawIssuer) &&
+			o.cert.CheckSignature(o.cert.SignatureAlgorithm, o.cert.RawTBSCertificate, o.cert.Signature) == nil {
+			add(o.cert)
+		}
 	}
 	for _, o := range named {
 		add(o.cert)

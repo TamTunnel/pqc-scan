@@ -169,3 +169,32 @@ func TestDiffCADistrust(t *testing.T) {
 		t.Fatalf("source-reword diff = %+v, want no entries", got)
 	}
 }
+
+// The root-only distrust date is material the same way: watch
+// decides ca-root-distrust alerts from this diff, and the change
+// snapshot carries its provenance. Source rewording is cosmetic.
+func TestDiffCARootDistrust(t *testing.T) {
+	old := testRegistry(testEntry("ECDSA-P256", "classical", "quantum-vulnerable", "high"))
+	entry := testEntry("ECDSA-P256", "classical", "quantum-vulnerable", "high")
+	entry.CARootDistrustAfter = "2027-02-23"
+	entry.CARootDistrustSource = "Microsoft Trusted Root Program announcement 2026-12-04"
+	entry.CARootDistrustAnnounced = "2026-12-04"
+	got := Diff(old, testRegistry(entry))
+	if len(got) != 1 {
+		t.Fatalf("diff = %+v, want exactly 1 entry", got)
+	}
+	c := got[0]
+	if len(c.Changes) != 1 || c.Changes[0].Field != "ca_root_distrust_after" ||
+		c.Changes[0].Old != "" || c.Changes[0].New != "2027-02-23" {
+		t.Fatalf("changes = %+v, want ca_root_distrust_after '' -> 2027-02-23", c.Changes)
+	}
+	if c.CARootDistrustAfter != "2027-02-23" || c.CARootDistrustAnnounced != "2026-12-04" ||
+		c.CARootDistrustSource == "" {
+		t.Fatalf("change snapshot must carry root-distrust provenance: %+v", c)
+	}
+	reworded := entry
+	reworded.CARootDistrustSource = "Microsoft Trusted Root Program (reworded)"
+	if got := Diff(testRegistry(entry), testRegistry(reworded)); len(got) != 0 {
+		t.Fatalf("source-reword diff = %+v, want no entries", got)
+	}
+}

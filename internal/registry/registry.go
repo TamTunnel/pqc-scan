@@ -158,7 +158,9 @@ var (
 		"disallowed_after": true, "replacement_candidates": true,
 		"swap_cost": true, "size_notes": true,
 		"ca_distrust_after": true, "ca_distrust_source": true,
-		"ca_distrust_announced": true,
+		"ca_distrust_announced":  true,
+		"ca_root_distrust_after": true, "ca_root_distrust_source": true,
+		"ca_root_distrust_announced": true,
 	}
 	allowedReplKeys = map[string]bool{"id": true, "family": true, "note": true}
 	allowedFamilies = map[string]bool{
@@ -656,7 +658,8 @@ func (p *parser) parseAlgorithmField(e *model.AlgorithmEntry, key, val string, h
 	case "family", "assumption", "standard", "status", "confidence",
 		"confidence_source", "confidence_date", "deprecated_after",
 		"disallowed_after", "swap_cost", "size_notes",
-		"ca_distrust_after", "ca_distrust_source", "ca_distrust_announced":
+		"ca_distrust_after", "ca_distrust_source", "ca_distrust_announced",
+		"ca_root_distrust_after", "ca_root_distrust_source", "ca_root_distrust_announced":
 		var dst *string
 		switch key {
 		case "family":
@@ -687,6 +690,12 @@ func (p *parser) parseAlgorithmField(e *model.AlgorithmEntry, key, val string, h
 			dst = &e.CADistrustSource
 		case "ca_distrust_announced":
 			dst = &e.CADistrustAnnounced
+		case "ca_root_distrust_after":
+			dst = &e.CARootDistrustAfter
+		case "ca_root_distrust_source":
+			dst = &e.CARootDistrustSource
+		case "ca_root_distrust_announced":
+			dst = &e.CARootDistrustAnnounced
 		}
 		return setScalar(dst)
 	case "role":
@@ -782,27 +791,33 @@ func validateEntry(e model.AlgorithmEntry) error {
 	}
 	// A CA-distrust date without provenance is the same failure
 	// shape (v1.2): watch alerts cite the distrust source and
-	// announcement date, so ca_distrust_after requires both, and
+	// announcement date, so each distrust date requires both, and
 	// both dates must be real YYYY-MM-DD dates. Provenance without
 	// a date is refused too — it would be dead data that looks
-	// like evidence.
-	if e.CADistrustAfter != "" {
-		if strings.TrimSpace(e.CADistrustSource) == "" || e.CADistrustAnnounced == "" {
-			return fmt.Errorf("algorithm %q has ca_distrust_after %q but no ca_distrust_source or ca_distrust_announced", e.ID, e.CADistrustAfter)
-		}
-		for _, d := range []struct{ field, value string }{
-			{"ca_distrust_after", e.CADistrustAfter},
-			{"ca_distrust_announced", e.CADistrustAnnounced},
-		} {
-			if _, err := time.Parse("2006-01-02", d.value); err != nil {
-				return fmt.Errorf("algorithm %q has %s %q, want a YYYY-MM-DD date", e.ID, d.field, d.value)
+	// like evidence. The root-only date (Windows P-256 roots,
+	// 2027-02-23) follows the identical rule.
+	for _, d := range []struct{ prefix, after, source, announced string }{
+		{"ca_distrust", e.CADistrustAfter, e.CADistrustSource, e.CADistrustAnnounced},
+		{"ca_root_distrust", e.CARootDistrustAfter, e.CARootDistrustSource, e.CARootDistrustAnnounced},
+	} {
+		if d.after != "" {
+			if strings.TrimSpace(d.source) == "" || d.announced == "" {
+				return fmt.Errorf("algorithm %q has %s_after %q but no %s_source or %s_announced", e.ID, d.prefix, d.after, d.prefix, d.prefix)
 			}
+			for _, f := range []struct{ field, value string }{
+				{d.prefix + "_after", d.after},
+				{d.prefix + "_announced", d.announced},
+			} {
+				if _, err := time.Parse("2006-01-02", f.value); err != nil {
+					return fmt.Errorf("algorithm %q has %s %q, want a YYYY-MM-DD date", e.ID, f.field, f.value)
+				}
+			}
+			if d.announced > d.after {
+				return fmt.Errorf("algorithm %q has %s_announced %q after %s_after %q", e.ID, d.prefix, d.announced, d.prefix, d.after)
+			}
+		} else if d.source != "" || d.announced != "" {
+			return fmt.Errorf("algorithm %q has %s_source/%s_announced but no %s_after", e.ID, d.prefix, d.prefix, d.prefix)
 		}
-		if e.CADistrustAnnounced > e.CADistrustAfter {
-			return fmt.Errorf("algorithm %q has ca_distrust_announced %q after ca_distrust_after %q", e.ID, e.CADistrustAnnounced, e.CADistrustAfter)
-		}
-	} else if e.CADistrustSource != "" || e.CADistrustAnnounced != "" {
-		return fmt.Errorf("algorithm %q has ca_distrust_source/ca_distrust_announced but no ca_distrust_after", e.ID)
 	}
 	if e.SwapCost != "" && !allowedSwapCosts[e.SwapCost] {
 		return fmt.Errorf("algorithm %q has unknown swap_cost %q", e.ID, e.SwapCost)

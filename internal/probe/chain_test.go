@@ -643,3 +643,123 @@ func TestAnalyzeChainSanitizesSubjects(t *testing.T) {
 		}
 	}
 }
+
+// Root evidence for the Windows root-only date: a verified P-256
+// root is TrustAnchor + SelfSigned; a presented self-signed P-256
+// root (not locally trusted) is SelfSigned without TrustAnchor;
+// an intermediate is neither. Stamp/watch key the Feb 23 date off
+// IsRoot(), so this evidence distinction is load-bearing.
+func TestAnalyzeChainRootEvidence(t *testing.T) {
+	// P-256 root, verified path.
+	f := buildChain(t, ecKey(t, elliptic.P256()), ecKey(t, elliptic.P384()), ecKey(t, elliptic.P256()))
+	presented := []*x509.Certificate{f.leaf, f.intermediate, f.root}
+	verified := [][]*x509.Certificate{{f.leaf, f.intermediate, f.root}}
+	status, _, chain, _ := AnalyzeChain(presented, verified, true)
+	if status != ChainP256CA {
+		t.Fatalf("status = %q, want %q", status, ChainP256CA)
+	}
+	var rootCC, interCC *struct{ anchor, self bool }
+	for i := range chain {
+		switch chain[i].Subject {
+		case "CN=Test Root,O=Chain Test":
+			rootCC = &struct{ anchor, self bool }{chain[i].TrustAnchor, chain[i].SelfSigned}
+			if !chain[i].IsRoot() {
+				t.Errorf("verified P-256 root IsRoot() = false, want true: %+v", chain[i])
+			}
+		case "CN=Test Intermediate,O=Chain Test":
+			interCC = &struct{ anchor, self bool }{chain[i].TrustAnchor, chain[i].SelfSigned}
+			if chain[i].IsRoot() {
+				t.Errorf("intermediate IsRoot() = true, want false: %+v", chain[i])
+			}
+		}
+	}
+	if rootCC == nil || !rootCC.anchor || !rootCC.self {
+		t.Fatalf("root evidence = %+v, want TrustAnchor+SelfSigned", rootCC)
+	}
+	if interCC == nil || interCC.anchor || interCC.self {
+		t.Fatalf("intermediate evidence = %+v, want neither anchor nor self-signed", interCC)
+	}
+
+	// Presented self-signed root, no verified path (untrusted):
+	// SelfSigned marks it a root even without TrustAnchor.
+	status, _, chain, _ = AnalyzeChain(presented, nil, false)
+	if status != ChainP256CA {
+		t.Fatalf("presented-only status = %q, want %q", status, ChainP256CA)
+	}
+	found := false
+	for _, cc := range chain {
+		if cc.Subject == "CN=Test Root,O=Chain Test" {
+			found = true
+			if cc.TrustAnchor || !cc.SelfSigned || !cc.IsRoot() {
+				t.Errorf("presented root evidence = %+v, want SelfSigned root, no anchor", cc)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("presented root missing from evidence: %+v", chain)
+	}
+
+	// Leaf-only P-256 under a clean chain: no offender, clean.
+	g := buildChain(t, ecKey(t, elliptic.P256()), ecKey(t, elliptic.P384()), ecKey(t, elliptic.P384()))
+	status, offenders, _, _ := AnalyzeChain(
+		[]*x509.Certificate{g.leaf, g.intermediate},
+		[][]*x509.Certificate{{g.leaf, g.intermediate, g.root}}, true)
+	if status != ChainClean || len(offenders) != 0 {
+		t.Fatalf("leaf-only P-256: status=%q offenders=%v, want clean/none", status, offenders)
+	}
+}
+
+// Judge v1.3 Majors 1-2: a verified path terminating at a
+// locally-trusted P-256 intermediate records it as anchor but NOT
+// self-signed/root; and evidence truncation retains the root
+// offender ahead of intermediates so the Windows date cannot be
+// silently understated to Chrome's.
+func TestAnalyzeChainAnchorIntermediateAndTruncation(t *testing.T) {
+	f := buildChain(t, ecKey(t, elliptic.P256()), ecKey(t, elliptic.P256()), ecKey(t, elliptic.P384()))
+	// Verified path terminates at the intermediate (locally trusted).
+	status, _, chain, _ := AnalyzeChain(
+		[]*x509.Certificate{f.leaf, f.intermediate},
+		[][]*x509.Certificate{{f.leaf, f.intermediate}}, true)
+	if status != ChainP256CA {
+		t.Fatalf("status = %q, want %q", status, ChainP256CA)
+	}
+	for _, cc := range chain {
+		if cc.Subject == "CN=Test Intermediate,O=Chain Test" {
+			if !cc.TrustAnchor || cc.SelfSigned || cc.IsRoot() {
+				t.Fatalf("anchor intermediate evidence = %+v, want anchor, not root", cc)
+			}
+		}
+	}
+
+	// 16 P-256 intermediates + P-256 root, presented-only.
+	rootKey := ecKey(t, elliptic.P256())
+	root := mkCert(t, "Deep Root", rootKey.Public(), nil, rootKey, true, defaultExpiry())
+	issuer, issuerKey := root, rootKey
+	var inters []*x509.Certificate
+	for i := 0; i < 16; i++ {
+		k := ecKey(t, elliptic.P256())
+		c := mkCert(t, "Deep Intermediate", k.Public(), issuer, issuerKey, true, defaultExpiry())
+		inters = append(inters, c)
+		issuer, issuerKey = c, k
+	}
+	leafKey := ecKey(t, elliptic.P256())
+	leaf := mkCert(t, "example.test", leafKey.Public(), issuer, issuerKey, false, defaultExpiry())
+	presented := []*x509.Certificate{leaf}
+	for i := len(inters) - 1; i >= 0; i-- {
+		presented = append(presented, inters[i])
+	}
+	presented = append(presented, root)
+	status, offenders, chain, _ := AnalyzeChain(presented, nil, false)
+	if status != ChainP256CA || len(offenders) != 17 {
+		t.Fatalf("deep chain status=%q offenders=%d, want p256-ca/17", status, len(offenders))
+	}
+	rootInEvidence := false
+	for _, cc := range chain {
+		if cc.Subject == "CN=Deep Root,O=Chain Test" && cc.SelfSigned && cc.IsRoot() {
+			rootInEvidence = true
+		}
+	}
+	if !rootInEvidence {
+		t.Fatalf("root dropped by evidence truncation: %+v", chain)
+	}
+}

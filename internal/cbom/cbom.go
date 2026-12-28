@@ -325,30 +325,25 @@ func Build(result model.ScanResult) ([]byte, error) {
 			desc += ", certificate signature " + p.CertSigAlg
 		}
 		// CA-chain verdict (v1.2): a P-256 CA in the chain is a
-		// dated Chrome break, recorded on the probe component so
+		// dated distrust break (Chrome any-CA / Windows root-only),
+		// recorded on the probe component so
 		// CBOM consumers see it next to the negotiated group.
 		switch p.ChainStatus {
 		case "p256-ca":
 			desc += ". CA chain: ECDSA P-256 CA " + sanitizeEvidence(strings.Join(p.P256CAs, ", "))
-			if p.CADistrustAfter != "" {
-				desc += " (Chrome rejects such chains from " + p.CADistrustAfter
-				if p.ChainPresentedOnly {
-					desc += " if the CA is in Chrome's root store"
-				}
-				desc += ")"
+			if phrase := p.DistrustPhrase(); phrase != "" {
+				desc += " (" + phrase + ")"
 			}
 			if p.ChainNote != "" {
 				desc += "; " + sanitizeEvidence(p.ChainNote)
 			}
-		case "clean":
-			desc += ". CA chain: clean (no ECDSA P-256 CA)"
+		case "clean", "unverified":
+			desc += ". CA chain: " + p.ChainStatus
 			if p.ChainNote != "" {
 				desc += " — " + sanitizeEvidence(p.ChainNote)
 			}
-		case "unverified":
-			desc += ". CA chain: unverified"
-			if p.ChainNote != "" {
-				desc += " — " + sanitizeEvidence(p.ChainNote)
+			if phrase := p.DistrustPhrase(); phrase != "" {
+				desc += " (alternate path: " + phrase + ")"
 			}
 		}
 		if p.Error != "" {

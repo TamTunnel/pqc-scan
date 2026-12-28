@@ -712,7 +712,7 @@ func runWatch(args []string) int {
 func printChainEvidenceHint(activeReg *registry.Registry, stored model.ScanResult) {
 	distrust := false
 	for _, e := range activeReg.Algorithms {
-		if e.CADistrustAfter != "" {
+		if e.CADistrustAfter != "" || e.CARootDistrustAfter != "" {
 			distrust = true
 			break
 		}
@@ -1549,7 +1549,7 @@ func alertLine(a watch.Alert, diff []registry.RegistryChange, feedState *registr
 	if a.Type == watch.AlertFamilyWeakening {
 		detail = fmt.Sprintf("family %s weakened: %s", a.Family, strings.Join(a.AffectedAlgorithms, ", "))
 	}
-	if a.Type == watch.AlertCADistrust {
+	if a.Type == watch.AlertCADistrust || a.Type == watch.AlertCARootDistrust {
 		// The diff move alone ("ca_distrust_after  -> 2027-03-15")
 		// does not name the exposed hosts or CAs — the alert's
 		// Detail does, and it is the whole point of the alert.

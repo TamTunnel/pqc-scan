@@ -121,8 +121,8 @@ func exposureSentence(r model.ScanResult) string {
 		}
 		if c.P256CA > 0 {
 			s += fmt.Sprintf("; %d of %d probed hosts with a chain verdict chain through an ECDSA P-256 CA", c.P256CA, c.ChainVerdicts)
-			if d := distrustDate(r); d != "" {
-				s += fmt.Sprintf(" (Chrome rejects such chains from %s)", d)
+			if phrase := distrustPhrase(r); phrase != "" {
+				s += " (" + phrase + ")"
 			}
 		}
 	}
@@ -219,42 +219,53 @@ func chainCell(p model.ProbeResult) string {
 	switch p.ChainStatus {
 	case "p256-ca":
 		s := "P-256 CA: " + strings.Join(p.P256CAs, ", ")
-		if p.CADistrustAfter != "" {
-			s += " (Chrome rejects such chains from " + p.CADistrustAfter
-			if p.ChainPresentedOnly {
-				s += " if the CA is in Chrome's root store"
-			}
-			s += ")"
+		if phrase := p.DistrustPhrase(); phrase != "" {
+			s += " (" + phrase + ")"
 		}
 		if p.ChainNote != "" {
 			s += "; " + p.ChainNote
 		}
 		return s
-	case "clean":
+	case "clean", "unverified":
+		s := p.ChainStatus
 		if p.ChainNote != "" {
-			return "clean — " + p.ChainNote
+			s += " — " + p.ChainNote
 		}
-		return "clean"
-	case "unverified":
-		if p.ChainNote != "" {
-			return "unverified — " + p.ChainNote
+		// A stamped alternate-path date renders here too: the
+		// report must not call a host clean while scan.json and
+		// watch carry its distrust date.
+		if phrase := p.DistrustPhrase(); phrase != "" {
+			s += " (alternate path: " + phrase + ")"
 		}
-		return "unverified"
+		return s
 	}
 	return "—"
 }
 
-// distrustDate returns the earliest CA-distrust date stamped on a
-// flagged probe, or "" when none carries one.
-func distrustDate(r model.ScanResult) string {
-	d := ""
+// distrustPhrase returns the distrust phrase (date + owning
+// programme) of the earliest-dated flagged probe, or "" when none
+// carries a date. The programme travels with the date: a Windows
+// root date must never render as a Chrome rejection. When flagged
+// hosts carry different phrases (a P-256-root host beside a
+// P-256-intermediate host), the earliest is labeled as such — it
+// does not apply to every flagged host; per-host dates are in the
+// probe table.
+func distrustPhrase(r model.ScanResult) string {
+	phrase, earliest := "", ""
+	distinct := map[string]bool{}
 	for _, p := range r.Probes {
-		if p.ChainStatus == "p256-ca" && p.CADistrustAfter != "" &&
-			(d == "" || p.CADistrustAfter < d) {
-			d = p.CADistrustAfter
+		if p.ChainStatus == "p256-ca" && p.CADistrustAfter != "" {
+			distinct[p.DistrustPhrase()] = true
+			if earliest == "" || p.CADistrustAfter < earliest {
+				earliest = p.CADistrustAfter
+				phrase = p.DistrustPhrase()
+			}
 		}
 	}
-	return d
+	if len(distinct) > 1 {
+		return "earliest: " + phrase + "; per-host dates in the probe table"
+	}
+	return phrase
 }
 
 // Markdown renders the full report as Markdown.
