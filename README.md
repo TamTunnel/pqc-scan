@@ -7,6 +7,8 @@ it if the replacement weakens?**
 Live demo (sample scan + walkthrough video):
 https://tamtunnel.github.io/pqc-scan/
 
+Start here: [Inventory your P-256 — checklist](docs/inventory-your-p256.md)
+
 ## What changed on December 30, 2026 (v1.4)
 
 NIST published an accelerated transition schedule on December 30,
