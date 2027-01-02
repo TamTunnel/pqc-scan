@@ -7,6 +7,76 @@ it if the replacement weakens?**
 Live demo (sample scan + walkthrough video):
 https://tamtunnel.github.io/pqc-scan/
 
+## What changed on December 30, 2026 (v1.4)
+
+NIST published an accelerated transition schedule on December 30,
+2026, superseding the old IR 8547 dates (deprecated 2030,
+disallowed 2035). The new per-class schedule, which registry 2.1.0
+encodes and the scorer, planner, report and watch now consume
+directly:
+
+| Class | Status now | Disallowed for new use after |
+|---|---|---|
+| Sub-384-bit curves: P-224, P-256, Ed25519 (named); X25519, secp256k1 (category-covered, see below) | **deprecated now** | **2027-12-31** |
+| RSA ≥2048, P-384, P-521, Ed448 | acceptable | deprecated after 2028-12-31, disallowed after 2032-12-31 |
+| DSA signing; FIPS 186-parameter FFDH/MQV | **disallowed now** | — |
+| RSA <2048 | disallowed | — |
+
+Honest scope, because the dates are easy to oversell:
+
+- **These dates bind federal systems** (FISMA / SP 800-131A; EO
+  14412 sets federal high-value-asset deadlines of 2030-12-31 for
+  PQC key establishment and 2031-12-31 for signatures). For the
+  private sector this is **guidance, not a mandate** — force arrives
+  via contracts, auditors, FIPS-validated products, PCI DSS 12.3.3
+  (cryptographic inventory, mandatory since 2025-03-31) and vendor
+  mandates. The tool says so in every affected finding.
+- **X25519 and secp256k1 are category-covered, not named.** Neither
+  appears by name in the primary December 30 documents; they fall
+  under the category wording "prime-field elliptic curves other
+  than P-384 or P-521". Findings for them say exactly that.
+- **Hybrid stays legitimate.** A classical component may remain one
+  input to an approved hybrid or dual signature after disallowance:
+  X25519MLKEM768 does not become non-compliant in 2028. Standalone
+  new key establishment and new signatures are what end; verifying
+  old signatures is legacy use.
+- **RSA is not broken**, and nothing here claims any system is
+  "quantum-safe" after migrating.
+
+What v1.4 does with the schedule: `deprecated`/`disallowed` are
+first-class statuses everywhere (a sub-384 finding scores
+**urgent/high with a days-to-disallowance countdown**, never
+medium — flipping status must raise urgency, not drop it); every
+report carries an estate **sub-384 burn-down count** (findings that
+must reach zero by 2027-12-31); the watch raises a
+`schedule-change` alert when a deprecation/disallowance date is
+newly stated or moves earlier; and the registry feed is now
+**dual-signed Ed25519 + ML-DSA-65** (ML-DSA public fingerprint
+`b139a21c579d769f…`), with ML-DSA becoming the primary signature
+next cycle — Ed25519 itself is disallowed for new signatures after
+2027-12-31, including ours. Pre-v1.4 binaries refuse the 2.1.0
+feed loudly (unknown schema fields + `min_binary_version`) instead
+of silently mis-scoring it. New detection: secp256k1 as its own ID
+(never P-256), Ed448/X448, DSA certificates, ML-DSA/SLH-DSA usage,
+SSH public keys (`*.pub`, `authorized_keys`, `known_hosts`), and
+config-file curve lists (nginx/Apache/OpenSSL/sshd_config/YAML/
+Dockerfile directive lines). New outputs: a PCI DSS 12.3.3 / EO
+CBOM **evidence export** (`evidence.json`/`evidence.md`, evidence
+input — not an attestation) and a **migration proposer**
+(`pqc propose`: dry-run diffs for mechanical config fixes, never
+auto-applied).
+
+Dogfood, because we should scan ourselves first: our own four
+identity/receipt repos (AgentCred, Vouchard, AgentArb, Crewwatch)
+all carry Ed25519 signature findings — 4, 2, 2 and 3 findings
+respectively, every one of them in the sub-384 burn-down. That is
+the December 30 schedule landing on the maintainer's own stack.
+
+Kill criteria, stated up front: if by **2027-03-15** pqc-scan has
+fewer than 10 external CI adopters and zero remediation requests,
+Phase 2 (remediation automation beyond the proposer) stops. The
+canary controller remains NOT-YET and is not built.
+
 ## The problem, in plain language
 
 Almost everything that keeps secrets safe on the internet today — the
@@ -20,8 +90,9 @@ signatures today to forge with later ("trust now, forge later"). So
 data and signatures with a long life need to move to new,
 quantum-resistant algorithms before the old ones stop being safe —
 NIST has standardised them (ML-KEM for key exchange, ML-DSA for
-signatures), and quantum-vulnerable public-key cryptography is
-deprecated after 2030 and disallowed after 2035.
+signatures), and on December 30, 2026 NIST accelerated the
+transition: sub-384-bit curves are deprecated now and disallowed
+for new use after 2027-12-31 (see the table at the top).
 
 On December 2, 2026, the US Office of the National Cyber Director,
 NSA and CISA said in a joint statement that recent AI advances "do not
@@ -89,7 +160,8 @@ certificates, code or traffic. In minutes it produces:
 - **CI gating** (`pqc check` / `pqc diff`) — fail a pull request that
   introduces a new quantum-vulnerable algorithm versus a baseline.
   The default deny list is public-key algorithms only (RSA-*,
-  ECDSA-*, DH-*, Ed25519, X25519, UNKNOWN-*): MD5, SHA-1 and other
+  ECDSA-* including ECDSA-secp256k1, DH and DH-*, ECDH and ECDH-*,
+  DSA, Ed25519, Ed448, X25519, X448, UNKNOWN-*): MD5, SHA-1 and other
   classically-weak hashes are reported in the inventory, not gated —
   they are classically broken, not quantum-vulnerable.
 
@@ -134,8 +206,14 @@ Three commands, no daemon, no server, no SaaS. The schedule is yours
 
 **Registry feed trust model.** A feed is the registry YAML itself,
 plus a `feed:` manifest block (`version`, `date`, `previous_version`,
-`previous_hash`) and a detached Ed25519 signature in a sibling `.sig`
-file (base64, one line). `pqc registry update` verifies a feed before
+`previous_hash`) and detached signatures in a sibling `.sig` file.
+Since registry 2.1.0 the signature file carries two labeled lines,
+`ed25519:<base64>` and `mldsa65:<base64>`, and **both must verify**
+against the pinned maintainer keys (Ed25519 fingerprint
+`ec5c297783e1f514`, ML-DSA-65 fingerprint `b139a21c579d769f…`;
+full ML-DSA public key in `registry-mldsa.pub`). ML-DSA becomes
+the primary signature next cycle. Legacy single-line Ed25519
+signatures still verify for pre-2.1.0 feeds. `pqc registry update` verifies a feed before
 installing it, and refuses it loudly — naming the failed check,
 keeping the old registry — if any of six checks fails: (1) the
 signature verifies against the trusted key over the exact feed
@@ -501,13 +579,14 @@ The verdict and the CA evidence (subject, issuer, key algorithm, CA
 flag, expiry per certificate) are stored in `scan.json`, shown in
 the report's probe table and exposure sentence, and recorded on the
 CBOM probe component. The date itself is registry data, not a
-constant in code: registry 2.0.3 gives ECDSA-P256 a
+constant in code: registry 2.1.0 (like 2.0.3 before it) gives ECDSA-P256 a
 `ca_distrust_after: 2027-03-15` entry (any CA, Chrome) and a
 `ca_root_distrust_after: 2027-02-23` entry (roots only, Microsoft),
 each with its source and announcement date (a distrust date without
 provenance is refused at load, like a sourceless confidence). The
-signed feed `registry-2.0.3.yaml` in this repo carries the same
-registry, hash-chained to 2.0.2. Note that a pre-v1.3 binary
+signed feed `registry-2.1.0.yaml` in this repo carries the same
+registry, hash-chained to 2.0.3 and dual-signed (Ed25519 +
+ML-DSA-65). Note that a pre-v1.3 binary
 refuses that feed at check 4 — its strict parser does not know the
 `ca_root_distrust_*` fields — and keeps its old registry. That
 refusal is the fail-safe working as designed; upgrade the binary to
@@ -569,7 +648,7 @@ on a countdown as the date approaches.
 ## Quick start
 
 ```sh
-# Build (Go 1.24+; stdlib only, no third-party dependencies)
+# Build (Go 1.27+ — crypto/mldsa for dual-sign verification; stdlib only, no third-party dependencies)
 go build -o pqc ./cmd/pqc
 
 # Scan a repository (writes scan.json, cbom.json, report.md, report.html, board.html)
@@ -594,7 +673,7 @@ cp ./pqc-out/scan.json baseline.json
 ./pqc report --scan ./pqc-out/scan.json --out ./pqc-out
 
 # Watch: install a signed registry feed, re-score a stored scan, check for alerts
-./pqc registry update registry-2.0.2.yaml
+./pqc registry update registry-2.1.0.yaml
 ./pqc rescore --scan ./pqc-out/scan.json
 ./pqc watch --scan ./pqc-out/scan.json --state ./pqc-out
 ```
@@ -697,8 +776,9 @@ assurance. Two rules keep the gate honest:
 
 ```
 pqc (Go CLI, single static binary, stdlib only)
-├── cmd/pqc — scan | probe | check | diff | report | registry | rescore | watch | version
-├── internal/scanner — code scanner (Go, Python, JS/TS), cert/key scanner, manifest scanner
+├── cmd/pqc — scan | probe | check | diff | report | registry | rescore | watch | evidence | propose | version
+├── internal/scanner — code scanner (Go, Python, JS/TS), cert/key scanner,
+│   manifest scanner, config-file and SSH public-key scanners
 ├── internal/probe — live TLS probe, both-offerings test (hybrid-first + hybrid-only),
 │   CA chain check (ECDSA P-256 CA keys; Windows root distrust
 │   2027-02-23, Chrome distrust 2027-03-15)
@@ -708,11 +788,14 @@ pqc (Go CLI, single static binary, stdlib only)
 │   planner and policy read the registry; they never hardcode an algorithm name.
 ├── internal/watch — one-shot watch: semantic registry diff, alert decision,
 │   signed-feed store verification, alert/state artifacts
-├── internal/score — Mosca scorer (deadline always 2030/2035, never a
-│   predicted quantum-computer date) + agility scorer (pure function)
+├── internal/score — Mosca scorer (deadlines are the registry's
+│   per-class Dec 30 dates, never a predicted quantum-computer
+│   date) + agility scorer (pure function)
 ├── internal/plan — wave planner with a swap runbook per wave
 ├── internal/cbom — CycloneDX 1.7 CBOM (JSON only) + structural validation
 ├── internal/policy — policy file (deny list), baseline store, check/diff
+├── internal/evidence — PCI DSS 12.3.3 / EO CBOM evidence export
+├── internal/propose — migration proposer (dry-run diffs, never applies)
 └── internal/report — Markdown, static HTML, one-page board report
 ```
 
@@ -784,12 +867,21 @@ the Cryptography Incident Review Group assessed the attack as needing
 with hybrid setups and agile systems. That is what this tool measures.
 
 **Which algorithms are covered?** The registry (`internal/registry/
-algorithms.yaml`) is the source of truth: RSA, ECDSA, Ed25519, DH,
-ECDH, X25519, X25519MLKEM768, ML-KEM-512/768/1024, ML-DSA-44/65/87,
-SLH-DSA, HQC-128/192/256, SHA-1/256/384/512, MD5, DES, 3DES,
+algorithms.yaml`) is the source of truth: RSA, ECDSA (including
+ECDSA-secp256k1 as its own ID), Ed25519, Ed448, DH, ECDH
+(per-curve ECDH-P256/P384/P521), DSA, X25519, X448,
+X25519MLKEM768, ML-KEM-512/768/1024, ML-DSA-44/65/87, SLH-DSA,
+HQC-128/192/256, SHA-1/256/384/512, MD5, DES, 3DES,
 AES-128/256-GCM, bcrypt, HMAC-SHA1/256, CSPRNG, PRNG-WEAK. A new
-algorithm, confidence level or deprecation date is a registry edit
-plus a test — no scorer/planner/policy code change.
+algorithm or confidence level is a registry edit plus a test. A
+deprecation/disallowance **date** is also registry data — since
+v1.4 the scorer, planner, report and watch consume the per-class
+dates and statuses directly, so a schedule move needs no code
+change; before v1.4 that claim was false for dates (they were dead
+data, and flipping a status to `deprecated` would have *lowered*
+severity — the trap v1.4 fixes and tests). A genuinely new
+*status* or schema field still needs code, and old binaries refuse
+such feeds loudly rather than mis-score them.
 
 **Can I run it in CI?** Yes — that is the point. See `.github/
 workflows/pqc.yml` for an example that builds the binary, runs
@@ -826,12 +918,22 @@ alert the job fails and `alerts.json` is uploaded as an artifact.
   flagged, and a token built across lines, or named only in the
   enclosing function, is missed. Check token generation manually
   where it spans lines.
-- **Toolchain is Go 1.26.0, spec asked for 1.27.** ASSESSMENT-v2 §5
-  specifies a Go 1.27 toolchain; this build was built and tested
-  with the Go 1.26.0 toolchain installed on this machine, `go` line
-  1.24. There is no functional gap: X25519MLKEM768 is offered live
-  by the Go 1.26 stdlib, and the probe, scanner and CBOM validation
-  all pass. Re-test on a 1.27 toolchain before claiming 1.27.
+- **Go 1.27 is now the floor.** v1.4 dual-sign verification uses
+  `crypto/mldsa` (FIPS 204), which landed in Go 1.27; `go.mod`
+  says `go 1.27` and CI builds with 1.27. There is no vendored
+  ML-DSA and no third-party dependency — stdlib only. SLH-DSA has
+  no stdlib implementation, so SLH-DSA is detected and planned
+  for, never verified or signed with.
+- **December 30 residuals.** X25519/secp256k1 coverage rests on
+  category wording, not a named listing — if NIST later names an
+  exception, the registry changes and the watch alerts. Config
+  scanning reads directive lines in nginx/Apache/OpenSSL/
+  sshd_config/YAML/Dockerfile shapes, not every config dialect;
+  SSH scanning covers public keys and host keys, not agent or
+  certificate-authority policy. The evidence export is evidence
+  input for PCI DSS 12.3.3 / EO inventory, not an attestation.
+  The migration proposer emits dry-run diffs only and never
+  applies them; signature migration is always a manual item.
 - **Coverage limits.** The scanner cannot see inside unreadable
   firmware or HSM-bound keys; those are reported as unknown / manual
   review, never hidden as clean. False positives and negatives are
