@@ -12,6 +12,7 @@ package registry
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -53,6 +54,11 @@ type FeedState struct {
 	LastError      string `json:"last_error"` // "" when the last update succeeded
 	Gap            bool   `json:"gap,omitempty"`
 	GapFrom        string `json:"gap_from,omitempty"`
+	// ML-DSA-65 half of a dual-signed install (v1.4): fingerprint
+	// and full public key, mirroring the Ed25519 binding. Empty
+	// for pre-dual (Ed25519-only) installs.
+	MLDSAKeyFingerprint string `json:"mldsa_key_fingerprint,omitempty"`
+	MLDSAPublicKey      string `json:"mldsa_public_key,omitempty"`
 }
 
 // ErrFeedAlreadyApplied is returned by VerifyFeed when the feed's
@@ -66,8 +72,120 @@ var ErrFeedAlreadyApplied = errors.New("feed is already applied")
 // It is recorded in feed-state.json so a silently-swapped key is
 // visible, and printed whenever a feed verifies.
 func KeyFingerprint(pub ed25519.PublicKey) string {
+	return keyFingerprintBytes(pub)
+}
+
+func keyFingerprintBytes(pub []byte) string {
 	sum := sha256.Sum256(pub)
 	return hex.EncodeToString(sum[:])[:16]
+}
+
+// feedSignatures is a parsed .sig file. Legacy form (pre-v1.4): one
+// base64 line, the Ed25519 signature. Dual form (v1.4): labeled
+// lines "ed25519:<base64>" and "mldsa65:<base64>". Unknown labels
+// and duplicates are refused — a signature file is trust input.
+type feedSignatures struct {
+	ed25519 []byte
+	mldsa65 []byte
+}
+
+func parseFeedSignatures(sigBytes []byte) (feedSignatures, error) {
+	var out feedSignatures
+	for _, line := range strings.Split(string(sigBytes), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		label, b64 := "ed25519", line
+		if i := strings.Index(line, ":"); i >= 0 {
+			label, b64 = line[:i], strings.TrimSpace(line[i+1:])
+		}
+		raw, err := base64.StdEncoding.DecodeString(b64)
+		if err != nil {
+			return out, fmt.Errorf("check 1 (signature): %s signature is not valid base64: %v", label, err)
+		}
+		switch label {
+		case "ed25519":
+			if out.ed25519 != nil {
+				return out, fmt.Errorf("check 1 (signature): duplicate ed25519 signature")
+			}
+			if len(raw) != ed25519.SignatureSize {
+				return out, fmt.Errorf("check 1 (signature): Ed25519 signature is %d bytes, want %d", len(raw), ed25519.SignatureSize)
+			}
+			out.ed25519 = raw
+		case "mldsa65":
+			if out.mldsa65 != nil {
+				return out, fmt.Errorf("check 1 (signature): duplicate mldsa65 signature")
+			}
+			if len(raw) != mldsa.MLDSA65SignatureSize {
+				return out, fmt.Errorf("check 1 (signature): ML-DSA-65 signature is %d bytes, want %d", len(raw), mldsa.MLDSA65SignatureSize)
+			}
+			out.mldsa65 = raw
+		default:
+			return out, fmt.Errorf("check 1 (signature): unknown signature label %q (want ed25519 or mldsa65)", label)
+		}
+	}
+	if out.ed25519 == nil && out.mldsa65 == nil {
+		return out, fmt.Errorf("check 1 (signature): signature file is empty")
+	}
+	return out, nil
+}
+
+// verifySignatures runs check 1 over the exact feed bytes.
+// requireBoth (maintainer-key verification of a >=2.1.0 feed)
+// demands a valid Ed25519 AND a valid ML-DSA-65 signature: neither
+// half alone is enough during the transition. Otherwise every
+// signature present must verify, and a present ML-DSA signature
+// with no ML-DSA key to verify it against is refused, never ignored.
+func verifySignatures(feedBytes, sigBytes []byte, edKey ed25519.PublicKey, mldsaKey *mldsa.PublicKey, requireBoth bool) error {
+	sigs, err := parseFeedSignatures(sigBytes)
+	if err != nil {
+		return err
+	}
+	if requireBoth && (sigs.ed25519 == nil || sigs.mldsa65 == nil) {
+		return fmt.Errorf("check 1 (signature): this feed must be dual-signed (Ed25519 + ML-DSA-65) under the maintainer keys — ML-DSA-65 is primary next cycle and Ed25519 alone no longer suffices")
+	}
+	if sigs.ed25519 == nil && !requireBoth && mldsaKey == nil {
+		return fmt.Errorf("check 1 (signature): no Ed25519 signature present")
+	}
+	if sigs.ed25519 != nil {
+		if len(edKey) != ed25519.PublicKeySize {
+			return fmt.Errorf("trusted key is not a valid Ed25519 public key (%d bytes, want %d)", len(edKey), ed25519.PublicKeySize)
+		}
+		if !ed25519.Verify(edKey, feedBytes, sigs.ed25519) {
+			return fmt.Errorf("check 1 (signature): Ed25519 signature does not verify against the trusted key (fingerprint %s) — the feed was not signed by the trusted key, or it was tampered with after signing", KeyFingerprint(edKey))
+		}
+	}
+	if sigs.mldsa65 != nil {
+		if mldsaKey == nil {
+			return fmt.Errorf("check 1 (signature): feed carries an ML-DSA-65 signature but no ML-DSA verifying key was supplied — refusing to ignore it")
+		}
+		if err := mldsa.Verify(mldsaKey, feedBytes, sigs.mldsa65, nil); err != nil {
+			return fmt.Errorf("check 1 (signature): ML-DSA-65 signature does not verify against the trusted ML-DSA key (fingerprint %s) — the feed was not signed by the trusted key, or it was tampered with after signing", MLDSAKeyFingerprint(mldsaKey))
+		}
+	}
+	return nil
+}
+
+// isMaintainerKey reports whether edKey is the embedded maintainer
+// Ed25519 key (dual-sign requirements apply only there; a custom
+// --verify-key feed follows the custom key's own policy).
+func isMaintainerKey(edKey ed25519.PublicKey) bool {
+	pin, err := TrustedKey()
+	return err == nil && bytes.Equal(pin, edKey)
+}
+
+// maintainerMLDSAKey returns the pinned ML-DSA key when edKey is
+// the maintainer key, else nil.
+func maintainerMLDSAKey(edKey ed25519.PublicKey) *mldsa.PublicKey {
+	if !isMaintainerKey(edKey) {
+		return nil
+	}
+	pk, err := TrustedMLDSAKey()
+	if err != nil {
+		return nil
+	}
+	return pk
 }
 
 // sha256Hex returns the lowercase hex SHA-256 of b.
@@ -155,20 +273,26 @@ func CompareVersions(a, b string) int {
 //     manifest-less feed has no date to check, so this check is
 //     skipped for it.
 func VerifyFeed(feedBytes, sigBytes []byte, trustedKey ed25519.PublicKey, prev *FeedState, inventoryIDs map[string]bool, allowGap bool) error {
+	return VerifyFeedDual(feedBytes, sigBytes, trustedKey, maintainerMLDSAKey(trustedKey), prev, inventoryIDs, allowGap)
+}
+
+// VerifyFeedDual is VerifyFeed with an explicit ML-DSA-65 verifying
+// key. Under the maintainer keys a feed at registry >= 2.1.0 (or
+// carrying min_binary_version) must be dual-signed: both halves
+// valid. ML-DSA-65 becomes primary next cycle; this cycle neither
+// half alone suffices.
+func VerifyFeedDual(feedBytes, sigBytes []byte, trustedKey ed25519.PublicKey, mldsaKey *mldsa.PublicKey, prev *FeedState, inventoryIDs map[string]bool, allowGap bool) error {
 	if len(trustedKey) != ed25519.PublicKeySize {
 		return fmt.Errorf("trusted key is not a valid Ed25519 public key (%d bytes, want %d)", len(trustedKey), ed25519.PublicKeySize)
 	}
 
-	// Check 1 — signature, over the exact feed bytes, before any parsing.
-	sig, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(sigBytes)))
-	if err != nil {
-		return fmt.Errorf("check 1 (signature): signature file is not valid base64: %v", err)
-	}
-	if len(sig) != ed25519.SignatureSize {
-		return fmt.Errorf("check 1 (signature): signature is %d bytes, want %d", len(sig), ed25519.SignatureSize)
-	}
-	if !ed25519.Verify(trustedKey, feedBytes, sig) {
-		return fmt.Errorf("check 1 (signature): Ed25519 signature does not verify against the trusted key (fingerprint %s) — the feed was not signed by the trusted key, or it was tampered with after signing", KeyFingerprint(trustedKey))
+	// Check 1 — signatures, over the exact feed bytes, before any
+	// parsing. The dual requirement depends on the parsed version,
+	// so check 1 runs in two passes: every signature present must
+	// verify now; after parsing, a maintainer >=2.1.0 feed missing
+	// either half is refused (still check 1).
+	if err := verifySignatures(feedBytes, sigBytes, trustedKey, mldsaKey, false); err != nil {
+		return err
 	}
 
 	// Check 4 — strict parse. This must come before checks 2, 3, 5
@@ -177,6 +301,11 @@ func VerifyFeed(feedBytes, sigBytes []byte, trustedKey ed25519.PublicKey, prev *
 	reg, err := LoadFromBytes(feedBytes)
 	if err != nil {
 		return fmt.Errorf("check 4 (strict parser): feed does not parse under the strict registry parser: %w", err)
+	}
+	if mldsaKey != nil && (CompareVersions(reg.Version, "2.1.0") >= 0 || reg.MinBinaryVersion != "") {
+		if err := verifySignatures(feedBytes, sigBytes, trustedKey, mldsaKey, true); err != nil {
+			return err
+		}
 	}
 
 	// Check 2 — version monotonicity (rollback protection).
@@ -268,6 +397,11 @@ func VerifyFeed(feedBytes, sigBytes []byte, trustedKey ed25519.PublicKey, prev *
 // hash does not match the recorded state is likewise refused: the
 // store may have been tampered with or partially updated.
 func InstallFeed(feedPath, sigPath string, storeDir string, key ed25519.PublicKey, allowGap bool, inventoryIDs map[string]bool) (*FeedState, error) {
+	return InstallFeedDual(feedPath, sigPath, storeDir, key, maintainerMLDSAKey(key), allowGap, inventoryIDs)
+}
+
+// InstallFeedDual is InstallFeed with an explicit ML-DSA-65 key.
+func InstallFeedDual(feedPath, sigPath string, storeDir string, key ed25519.PublicKey, mldsaKey *mldsa.PublicKey, allowGap bool, inventoryIDs map[string]bool) (*FeedState, error) {
 	if len(key) != ed25519.PublicKeySize {
 		return nil, fmt.Errorf("trusted key is not a valid Ed25519 public key (%d bytes, want %d)", len(key), ed25519.PublicKeySize)
 	}
@@ -293,7 +427,7 @@ func InstallFeed(feedPath, sigPath string, storeDir string, key ed25519.PublicKe
 	// on a failed install, because a failed install must leave the
 	// installed registry untouched but must not hide the failure.
 	// The no-op case is not a failure: the store is already correct.
-	if err := VerifyFeed(feedBytes, sigBytes, key, prev, inventoryIDs, allowGap); err != nil {
+	if err := VerifyFeedDual(feedBytes, sigBytes, key, mldsaKey, prev, inventoryIDs, allowGap); err != nil {
 		if prev != nil && !errors.Is(err, ErrFeedAlreadyApplied) {
 			recordFailure(statePath, prev, err)
 		}
@@ -313,6 +447,10 @@ func InstallFeed(feedPath, sigPath string, storeDir string, key ed25519.PublicKe
 		KeyPublicKey:   base64.StdEncoding.EncodeToString(key),
 		LastError:      "",
 	}
+	if sigs, serr := parseFeedSignatures(sigBytes); serr == nil && sigs.mldsa65 != nil && mldsaKey != nil {
+		newState.MLDSAKeyFingerprint = MLDSAKeyFingerprint(mldsaKey)
+		newState.MLDSAPublicKey = base64.StdEncoding.EncodeToString(mldsaKey.Bytes())
+	}
 	if reg.Feed != nil {
 		newState.Date = reg.Feed.Date
 		newState.PreviousHash = reg.Feed.PreviousHash
@@ -329,7 +467,7 @@ func InstallFeed(feedPath, sigPath string, storeDir string, key ed25519.PublicKe
 	if err := writeAtomic(regPath, feedBytes, 0o644); err != nil {
 		return nil, fmt.Errorf("install registry.yaml: %w", err)
 	}
-	// Canonical .sig form: the base64 text as supplied, one line.
+	// Canonical .sig form: the signature text as supplied.
 	sigCanonical := strings.TrimSpace(string(sigBytes)) + "\n"
 	if err := writeAtomic(sigStorePath, []byte(sigCanonical), 0o644); err != nil {
 		return nil, fmt.Errorf("install registry.yaml.sig: %w", err)
@@ -423,6 +561,13 @@ func loadStoreStateForInstall(regPath, statePath string) (*FeedState, error) {
 // stored scan's recorded registry version. A load failure refuses
 // the store loudly and no caller may produce output from it.
 func LoadStore(storeDir string, trustedKey ed25519.PublicKey) (reg *Registry, state *FeedState, err error) {
+	return LoadStoreDual(storeDir, trustedKey, maintainerMLDSAKey(trustedKey))
+}
+
+// LoadStoreDual is LoadStore with an explicit ML-DSA-65 key: a
+// dual-signed store re-verifies BOTH halves at load, and the
+// recorded ML-DSA key must match the verifying key.
+func LoadStoreDual(storeDir string, trustedKey ed25519.PublicKey, mldsaKey *mldsa.PublicKey) (reg *Registry, state *FeedState, err error) {
 	if len(trustedKey) != ed25519.PublicKeySize {
 		return nil, nil, fmt.Errorf("trusted key is not a valid Ed25519 public key (%d bytes, want %d)", len(trustedKey), ed25519.PublicKeySize)
 	}
@@ -473,15 +618,15 @@ func LoadStore(storeDir string, trustedKey ed25519.PublicKey) (reg *Registry, st
 	if err != nil {
 		return nil, nil, fmt.Errorf("no signature in store %s: %w — a feed with no .sig file is refused; re-run `pqc registry update`", storeDir, err)
 	}
-	sig, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(sigBytes)))
-	if err != nil {
-		return nil, nil, fmt.Errorf("check 1 (signature): store signature file is not valid base64: %v", err)
+	requireBoth := mldsaKey != nil && (CompareVersions(reg.Version, "2.1.0") >= 0 || reg.MinBinaryVersion != "")
+	if err := verifySignatures(regBytes, sigBytes, trustedKey, mldsaKey, requireBoth); err != nil {
+		return nil, nil, fmt.Errorf("%v — the installed registry was tampered with after signing, or signed by a different key; re-run `pqc registry update`", err)
 	}
-	if len(sig) != ed25519.SignatureSize {
-		return nil, nil, fmt.Errorf("check 1 (signature): store signature is %d bytes, want %d", len(sig), ed25519.SignatureSize)
-	}
-	if !ed25519.Verify(trustedKey, regBytes, sig) {
-		return nil, nil, fmt.Errorf("check 1 (signature): feed signature does not verify against the trusted key (fingerprint %s) — the installed registry was tampered with after signing, or signed by a different key; re-run `pqc registry update`", KeyFingerprint(trustedKey))
+	if state.MLDSAPublicKey != "" {
+		if mldsaKey == nil || state.MLDSAPublicKey != base64.StdEncoding.EncodeToString(mldsaKey.Bytes()) ||
+			(state.MLDSAKeyFingerprint != "" && state.MLDSAKeyFingerprint != MLDSAKeyFingerprint(mldsaKey)) {
+			return nil, nil, fmt.Errorf("feed store ML-DSA key mismatch (possible silent key swap): the ML-DSA public key recorded in the store does not match the verifying key — refusing to use the store")
+		}
 	}
 	// State binding (judge r2 M1/m1): feed-state.json is untrusted
 	// input — a cache of what install recorded, not an authority.
