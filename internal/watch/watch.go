@@ -88,6 +88,13 @@ const (
 	// unknown — and its Detail names the unchecked span and
 	// whether any alert is on record in the history for it.
 	AlertVerificationGap = "verification-gap"
+	// AlertScheduleChange (v1.4): a used/recommended algorithm's
+	// deprecated_after or disallowed_after date moved earlier (or
+	// was newly stated) — the Dec 30, 2026 acceleration shape.
+	// Date edits were watch noise before v1.4, which is why a
+	// dates-only feed would have alerted nobody. Severity Action
+	// when the disallowance date moved earlier.
+	AlertScheduleChange = "schedule-change"
 )
 
 // MoscaMove is one finding whose Mosca risk moved between the old and
@@ -191,7 +198,15 @@ func NewAlert(alertType, severity, registryVersion, feedDate string, affected []
 func DedupKey(a Alert) string {
 	affected := append([]string(nil), a.AffectedAlgorithms...)
 	sort.Strings(affected)
-	return a.Type + "\x00" + a.RegistryVersion + "\x00" + strings.Join(affected, ",")
+	key := a.Type + "\x00" + a.RegistryVersion + "\x00" + strings.Join(affected, ",")
+	if a.Type == AlertScheduleChange {
+		// Schedule alerts carry their dates in Detail: two
+		// different date moves for the same algorithm in one
+		// registry version are two alerts, and the same move
+		// re-derived next run is one (dedup fires once).
+		key += "\x00" + a.Detail
+	}
+	return key
 }
 
 // AlreadyAlerted reports whether an alert with the same type, registry
@@ -207,6 +222,7 @@ func AlreadyAlerted(state *WatchState, a Alert) bool {
 			Type:               h.AlertType,
 			RegistryVersion:    h.RegistryVersion,
 			AffectedAlgorithms: h.AffectedAlgorithms,
+			Detail:             h.Detail,
 		}
 		if DedupKey(hist) == want {
 			return true
@@ -223,6 +239,9 @@ type AlertHistoryEntry struct {
 	AlertType          string   `json:"alert_type"`
 	AffectedAlgorithms []string `json:"affected_algorithms"`
 	ScoreDelta         int      `json:"score_delta"`
+	// Detail is recorded for schedule-change alerts so dedup can
+	// tell two different date moves apart across runs (v1.4).
+	Detail string `json:"detail,omitempty"`
 }
 
 // AgilityComponents is the five agility components, recorded in state
@@ -290,23 +309,30 @@ func confidenceRank(c string) int {
 	}
 }
 
-// statusRank orders registry statuses from sound to disallowed. The
-// classical finding statuses (quantum-vulnerable/weak/broken) sit at
-// the bottom: a registry entry carrying one is already in the worst
-// state, so moving between them is not a further demotion.
+// statusRank orders registry statuses from sound (high) to broken
+// (low) for demotion detection. v1.4 fix: quantum-vulnerable ranks
+// ABOVE deprecated/disallowed, so the Dec 30 flip
+// quantum-vulnerable -> deprecated (sub-384 class) is a demotion
+// that alerts. Before v1.4 quantum-vulnerable sat at the bottom
+// with weak/broken, so that flip ranked as an improvement and
+// never alerted — the status-flip trap.
 func statusRank(s string) int {
 	switch s {
 	case "approved", "sound":
-		return 5
+		return 7
 	case "watch":
-		return 4
+		return 6
 	case "degraded":
+		return 5
+	case "quantum-vulnerable":
+		return 4
+	case "weak":
 		return 3
 	case "deprecated":
 		return 2
 	case "disallowed":
 		return 1
-	default: // quantum-vulnerable, weak, broken, "" — already worst
+	default: // broken, "" — already worst
 		return 0
 	}
 }
@@ -515,6 +541,26 @@ func parseCandidateIDs(sig string) []string {
 	return ids
 }
 
+// scheduleMove returns the schedule field changes that moved a
+// deadline earlier: deprecated_after/disallowed_after newly stated
+// or moved to an earlier date. A date moved later or removed is an
+// improvement and never alerts.
+func scheduleMove(c registry.RegistryChange) (moves []registry.FieldChange, disallowedEarlier bool) {
+	for _, field := range []string{"deprecated_after", "disallowed_after"} {
+		fc, ok := fieldChange(c, field)
+		if !ok || fc.New == "" {
+			continue
+		}
+		if fc.Old == "" || fc.New < fc.Old {
+			moves = append(moves, fc)
+			if field == "disallowed_after" {
+				disallowedEarlier = true
+			}
+		}
+	}
+	return moves, disallowedEarlier
+}
+
 // movedDown reports whether a RegistryChange is a downward move on
 // its algorithm: a confidence drop or a status demotion.
 func movedDown(c registry.RegistryChange) bool {
@@ -598,7 +644,10 @@ func detectFamilyWeakening(changes []registry.RegistryChange, oldReg *model.Regi
 // v1.2, CA-distrust dates that newly apply to probed hosts' chains.
 // Noise (note edits, new unused algorithms, confidence increases,
 // status improvements, candidate additions, pure reorders that keep
-// the primary, role and deprecation-date edits) never alerts. The agility
+// the primary, and role edits) never alerts. Since v1.4 a
+// deprecated_after/disallowed_after date moving earlier DOES alert
+// (schedule-change), and quantum-vulnerable -> deprecated is a
+// status demotion. The agility
 // score is recorded on every alert as before/after/delta, and the
 // numbers are always printed alongside the severity label by the
 // caller.
@@ -685,11 +734,18 @@ func DecideAlerts(in DecideInput) ([]Alert, error) {
 		_, _, isStatusDemotion := statusDemotion(c)
 		_, _, isConfidenceDrop := confidenceDrop(c)
 		repl, hasRepl := fieldChange(c, "replacement_candidates")
-		if !isStatusDemotion && !isConfidenceDrop && !hasRepl {
-			continue // improvement, swap-cost/family/role/date edit alone: no alert
+		schedMoves, disEarlier := scheduleMove(c)
+		if !isStatusDemotion && !isConfidenceDrop && !hasRepl && len(schedMoves) == 0 {
+			continue // improvement, swap-cost/family/role edit alone: no alert
 		}
 		var alertType, severity string
 		switch {
+		case len(schedMoves) > 0 && !isStatusDemotion && !isConfidenceDrop && !hasRepl:
+			alertType = AlertScheduleChange
+			severity = SeverityAdvisory
+			if disEarlier {
+				severity = SeverityAction
+			}
 		case isStatusDemotion:
 			_, newStatus, _ := statusDemotion(c)
 			alertType = AlertStatusChange
@@ -751,6 +807,9 @@ func DecideAlerts(in DecideInput) ([]Alert, error) {
 		// itself carries the description of the move that
 		// produced it, and alertLine falls back to it.
 		a.Detail = c.Detail()
+		if alertType == AlertScheduleChange {
+			a.Detail += "; NIST dates bind federal systems, private-sector guidance not a mandate; hybrid/dual component carveout applies"
+		}
 		alerts = append(alerts, a)
 	}
 

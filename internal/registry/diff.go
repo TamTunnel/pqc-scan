@@ -173,6 +173,7 @@ func diffEntry(old, new model.AlgorithmEntry) []FieldChange {
 	add("swap_cost", old.SwapCost, new.SwapCost)
 	add("deprecated_after", old.DeprecatedAfter, new.DeprecatedAfter)
 	add("disallowed_after", old.DisallowedAfter, new.DisallowedAfter)
+	add("coverage", old.Coverage, new.Coverage)
 	add("ca_distrust_after", old.CADistrustAfter, new.CADistrustAfter)
 	add("ca_root_distrust_after", old.CARootDistrustAfter, new.CARootDistrustAfter)
 	add("replacement_candidates", candidateSignature(old.ReplacementCandidates), candidateSignature(new.ReplacementCandidates))

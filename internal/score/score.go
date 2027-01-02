@@ -23,38 +23,114 @@ import (
 
 // --- Mosca ---
 
-// Mosca scores each finding's quantum risk.
-//
-//	risk = f(data lifetime, migration effort, deadline)
-//
-// The deadline is always one of the IR 8547 dates (2030 deprecation,
-// 2035 disallowance) — never a predicted CRQC date. The horizon is the
-// year by which the data must stay safe: current year + data lifetime +
-// migration effort. Rules, in order:
-//
-//   - status broken: high — classically broken, migrate now; the quantum
-//     timeline is not the binding constraint.
-//   - status weak: medium — classically weak, migrate now.
-//   - status quantum-vulnerable: high if the horizon crosses 2030
-//     (deadline "2030") or 2035 (deadline "2035"); medium if the
-//     migration effort alone is 3+ years (it eats most of the remaining
-//     window to 2030) even though the horizon stays inside 2030;
-//     otherwise low.
-//   - status watch / degraded: medium — the algorithm itself is under a
-//     cloud, regardless of the horizon.
-//   - status approved / sound: low.
-//   - algorithm not in the registry: medium — unknown, review manually.
-//
-// Residual risk: when the finding's primary replacement (its first
-// registry replacement candidate) has confidence medium/low, or status
-// watch, or when the finding has no replacement in the registry at all,
-// ResidualRisk is set to "<risk> exposure, high replacement uncertainty".
-// A low Mosca risk with a low-confidence replacement is reported as
-// "low exposure, high replacement uncertainty" — two numbers, not one —
-// and is never hidden.
+// RegistryDate returns the date a registry's schedule is stated as
+// of: the feed manifest date when present, else the latest
+// schedule_announced / confidence_date across entries. Empty when
+// the registry carries no date at all.
+func RegistryDate(reg *model.Registry) string {
+	if reg == nil {
+		return ""
+	}
+	if reg.Feed != nil && reg.Feed.Date != "" {
+		return reg.Feed.Date
+	}
+	latest := ""
+	for _, e := range reg.Algorithms {
+		for _, d := range []string{e.ScheduleAnnounced, e.ConfidenceDate} {
+			if d > latest {
+				latest = d
+			}
+		}
+	}
+	return latest
+}
+
+// parseDate parses a YYYY-MM-DD registry date at UTC midnight.
+func parseDate(s string) (time.Time, bool) {
+	t, err := time.Parse("2006-01-02", s)
+	return t, err == nil
+}
+
+// coveragePhrase states honestly how the Dec 30, 2026 NIST documents
+// cover an algorithm: named explicitly, or covered only by category
+// wording (X25519 and secp256k1 are named nowhere in the primary
+// documents — claiming NIST named them would be exactly the
+// overstatement this tool exists to avoid).
+func coveragePhrase(entry model.AlgorithmEntry) string {
+	switch entry.Coverage {
+	case "named":
+		return "named in the Dec 30, 2026 NIST schedule"
+	case "category":
+		return "category-covered by the Dec 30 wording (prime-field curves other than P-384/P-521), not named in the primary documents"
+	}
+	return ""
+}
+
+// carveoutPhrase states the hybrid/dual carveout for a finding role:
+// disallowance ends standalone new use, not use as one component of
+// an approved hybrid or dual signature. X25519MLKEM768 stays
+// legitimate.
+func carveoutPhrase(f model.Finding) string {
+	switch f.Role {
+	case "key-establishment":
+		return "a classical component may remain one input to an approved hybrid (e.g. X25519MLKEM768 stays legitimate); standalone new key establishment is what ends"
+	case "signature":
+		return "a classical component may remain one component of a dual signature; standalone new signatures are what end (verifying old signatures is legacy use)"
+	}
+	return ""
+}
+
+const guidancePhrase = "NIST dates bind federal systems; for the private sector this is guidance, not a mandate (force arrives via contracts, auditors, FIPS-validated products and PCI DSS 12.3.3)"
+
+// Mosca scores each finding as of the registry's own date (see
+// RegistryDate), falling back to today for a dateless registry.
+// Anchoring to the registry date — not the wall clock — is what
+// makes a stored scan re-score to identical Mosca values under its
+// own registry on any later day (watch verification depends on it);
+// cmd/pqc passes the scan's scored-at date via MoscaAt for fresh
+// scans so countdowns are as of the scan.
 func Mosca(findings []model.Finding, reg *model.Registry, dataLifetimeY, migrationY int) []model.MoscaScore {
-	now := time.Now().Year()
-	horizonEnd := now + dataLifetimeY + migrationY
+	asOf := time.Now().UTC()
+	if d, ok := parseDate(RegistryDate(reg)); ok {
+		asOf = d
+	}
+	return MoscaAt(findings, reg, dataLifetimeY, migrationY, asOf)
+}
+
+// MoscaAt is Mosca with an explicit scored-at date.
+//
+// Rules, in order. The scorer consumes the registry entry's own
+// deprecated_after / disallowed_after dates (v1.4) — there are no
+// hardcoded 2030/2035 deadlines left:
+//
+//   - status broken: high/urgent — classically broken, migrate now.
+//   - status disallowed, or scored-at past disallowed_after:
+//     high/urgent — disallowed for new use; legacy verify only.
+//   - status deprecated, or scored-at past deprecated_after:
+//     high/urgent. This is the status-flip trap fix: flipping a
+//     sub-384 entry quantum-vulnerable -> deprecated (Dec 30, 2026:
+//     deprecated now, disallowed for new use after 2027-12-31)
+//     RAISES severity to urgent/high, never drops it to medium.
+//   - status quantum-vulnerable with schedule dates (e.g. RSA and
+//     P-384/P-521/Ed448: deprecated after 2028-12-31, disallowed
+//     after 2032-12-31): high when the data horizon (scored-at +
+//     lifetime + migration) crosses the deprecated or disallowed
+//     date; medium when migration alone is 3+ years; else low.
+//   - quantum-vulnerable with no schedule dates in the registry:
+//     medium — the registry states no deadline, review manually.
+//   - status weak: medium (high when the horizon crosses a stated
+//     disallowance date).
+//   - status watch / degraded: medium.
+//   - status approved / sound: low.
+//   - algorithm not in the registry: medium — unknown, review.
+//
+// Every schedule-bearing score carries DeprecatedAfter,
+// DisallowedAfter, DaysToDisallowance (from scored-at), Coverage
+// (named|category) and a reason stating the guidance-not-mandate
+// scope and the hybrid/dual carveout where the role has one.
+func MoscaAt(findings []model.Finding, reg *model.Registry, dataLifetimeY, migrationY int, asOf time.Time) []model.MoscaScore {
+	asOf = time.Date(asOf.Year(), asOf.Month(), asOf.Day(), 0, 0, 0, 0, time.UTC)
+	horizon := asOf.AddDate(dataLifetimeY+migrationY, 0, 0)
 	out := make([]model.MoscaScore, 0, len(findings))
 	for _, f := range findings {
 		entry, ok := registry.Lookup(reg, f.Algorithm)
@@ -66,36 +142,97 @@ func Mosca(findings []model.Finding, reg *model.Registry, dataLifetimeY, migrati
 			FindingID:     f.ID,
 			DataLifetimeY: dataLifetimeY,
 			MigrationY:    migrationY,
-			Deadline:      "2030",
 		}
-		switch status {
-		case "broken":
-			s.Risk = "high"
-			s.Reason = fmt.Sprintf("%s is classically broken — migrate now regardless of the quantum timeline", displayID(f, entry, ok))
-		case "weak":
-			s.Risk = "medium"
-			s.Reason = fmt.Sprintf("%s is classically weak — migrate now; the quantum timeline is not the binding constraint", displayID(f, entry, ok))
-		case "quantum-vulnerable":
+		dep, hasDep := parseDate(entry.DeprecatedAfter)
+		dis, hasDis := parseDate(entry.DisallowedAfter)
+		if ok {
+			s.DeprecatedAfter = entry.DeprecatedAfter
+			s.DisallowedAfter = entry.DisallowedAfter
+			s.Coverage = entry.Coverage
+			if hasDis {
+				days := int(dis.Sub(asOf).Hours() / 24)
+				s.DaysToDisallowance = &days
+			}
+		}
+		pastDep := hasDep && asOf.After(dep)
+		pastDis := hasDis && asOf.After(dis)
+		sched := ""
+		if ok && (hasDep || hasDis) {
+			parts := []string{}
+			if hasDep {
+				parts = append(parts, "deprecated after "+entry.DeprecatedAfter)
+			}
+			if hasDis {
+				parts = append(parts, "disallowed for new use after "+entry.DisallowedAfter)
+			}
+			sched = strings.Join(parts, ", ")
+			if cp := coveragePhrase(entry); cp != "" {
+				sched += " (" + cp + ")"
+			}
+		}
+		tail := ""
+		if sched != "" {
+			tail = "; " + guidancePhrase
+			if cv := carveoutPhrase(f); cv != "" {
+				tail += "; " + cv
+			}
+		}
+		switch {
+		case status == "broken":
+			s.Risk, s.Urgency = "high", "urgent"
+			s.Deadline = entry.DisallowedAfter
+			s.Reason = fmt.Sprintf("%s is classically broken — migrate now regardless of the quantum timeline%s", displayID(f, entry, ok), tail)
+		case status == "disallowed" || pastDis:
+			s.Risk, s.Urgency = "high", "urgent"
+			s.Deadline = entry.DisallowedAfter
+			s.Reason = fmt.Sprintf("URGENT: %s is disallowed for new use (%s); verifying/recomputing already-protected data is legacy use only%s", displayID(f, entry, ok), sched, tail)
+		case status == "deprecated" || pastDep:
+			s.Risk, s.Urgency = "high", "urgent"
+			s.Deadline = entry.DisallowedAfter
+			if s.Deadline == "" {
+				s.Deadline = entry.DeprecatedAfter
+			}
+			countdown := ""
+			if s.DaysToDisallowance != nil {
+				countdown = fmt.Sprintf(" — %d days to disallowance", *s.DaysToDisallowance)
+			}
+			s.Reason = fmt.Sprintf("URGENT: %s is deprecated now (%s)%s; migrate before disallowance%s", displayID(f, entry, ok), sched, countdown, tail)
+		case status == "quantum-vulnerable":
 			switch {
-			case horizonEnd > 2035:
+			case !hasDep && !hasDis:
+				s.Risk = "medium"
+				s.Reason = fmt.Sprintf("%s is quantum-vulnerable but the registry states no deprecation/disallowance schedule for it — review manually", displayID(f, entry, ok))
+			case hasDis && horizon.After(dis):
 				s.Risk = "high"
-				s.Deadline = "2035"
-				s.Reason = fmt.Sprintf("data lifetime %dy + migration %dy: data must stay safe until %d, past the 2035 disallowance deadline (IR 8547)", dataLifetimeY, migrationY, horizonEnd)
-			case horizonEnd > 2030:
+				s.Deadline = entry.DisallowedAfter
+				s.Reason = fmt.Sprintf("data lifetime %dy + migration %dy: data must stay safe until %s, past the %s disallowance date (%s)%s", dataLifetimeY, migrationY, horizon.Format("2006-01-02"), entry.DisallowedAfter, sched, tail)
+			case hasDep && horizon.After(dep):
 				s.Risk = "high"
-				s.Deadline = "2030"
-				s.Reason = fmt.Sprintf("data lifetime %dy + migration %dy: data must stay safe until %d, past the 2030 deprecation deadline (IR 8547)", dataLifetimeY, migrationY, horizonEnd)
+				s.Deadline = entry.DeprecatedAfter
+				s.Reason = fmt.Sprintf("data lifetime %dy + migration %dy: data must stay safe until %s, past the %s deprecation date (%s)%s", dataLifetimeY, migrationY, horizon.Format("2006-01-02"), entry.DeprecatedAfter, sched, tail)
 			case migrationY >= 3:
 				s.Risk = "medium"
-				s.Reason = fmt.Sprintf("data lifetime %dy + migration %dy: data must stay safe until %d, inside the 2030 deadline, but a %d-year migration eats most of the remaining window", dataLifetimeY, migrationY, horizonEnd, migrationY)
+				s.Deadline = entry.DisallowedAfter
+				s.Reason = fmt.Sprintf("data lifetime %dy + migration %dy: horizon %s is inside the schedule (%s), but a %d-year migration eats most of the remaining window%s", dataLifetimeY, migrationY, horizon.Format("2006-01-02"), sched, migrationY, tail)
 			default:
 				s.Risk = "low"
-				s.Reason = fmt.Sprintf("data lifetime %dy + migration %dy: data must stay safe until %d, inside the 2030 deadline with a short exposure window", dataLifetimeY, migrationY, horizonEnd)
+				s.Deadline = entry.DisallowedAfter
+				s.Reason = fmt.Sprintf("data lifetime %dy + migration %dy: horizon %s is inside the schedule (%s) with a short exposure window%s", dataLifetimeY, migrationY, horizon.Format("2006-01-02"), sched, tail)
 			}
-		case "watch", "degraded":
+		case status == "weak":
+			if hasDis && horizon.After(dis) {
+				s.Risk = "high"
+				s.Deadline = entry.DisallowedAfter
+				s.Reason = fmt.Sprintf("%s is classically weak and the horizon %s crosses its %s disallowance date (%s) — migrate now%s", displayID(f, entry, ok), horizon.Format("2006-01-02"), entry.DisallowedAfter, sched, tail)
+			} else {
+				s.Risk = "medium"
+				s.Deadline = entry.DisallowedAfter
+				s.Reason = fmt.Sprintf("%s is classically weak — migrate now; the quantum timeline is not the binding constraint%s", displayID(f, entry, ok), tail)
+			}
+		case status == "watch" || status == "degraded":
 			s.Risk = "medium"
 			s.Reason = fmt.Sprintf("%s has registry status %q — the algorithm itself is under a cloud, regardless of the horizon", displayID(f, entry, ok), status)
-		case "approved", "sound":
+		case status == "approved" || status == "sound":
 			s.Risk = "low"
 			s.Reason = fmt.Sprintf("%s has registry status %q — no quantum-vulnerable exposure", displayID(f, entry, ok), status)
 		default:
@@ -128,7 +265,7 @@ func residualRisk(f model.Finding, entry model.AlgorithmEntry, ok bool, reg *mod
 	if len(entry.ReplacementCandidates) == 0 {
 		// Only an uncertainty when the finding actually needs replacing.
 		switch entry.Status {
-		case "quantum-vulnerable", "weak", "broken", "watch", "degraded":
+		case "quantum-vulnerable", "weak", "broken", "watch", "degraded", "deprecated", "disallowed":
 			return risk + " exposure, high replacement uncertainty (no replacement in registry)"
 		}
 		return ""
@@ -210,7 +347,7 @@ func Agility(findings []model.Finding, probes []model.ProbeResult, reg *model.Re
 	reason := fmt.Sprintf("family_concentration %d/25: %s; hybrid_coverage %d/25: %s; fallback_presence %d/20: %s; swap_path %d/20: %s; vendor_hsm_lock %d/10: %s",
 		famScore, famReason, hybScore, hybReason, fbScore, fbReason, swapScore, swapReason, lockScore, lockReason)
 	if capped {
-		reason += "; total capped at 40: quantum-vulnerable findings are present"
+		reason += "; total capped at 40: quantum-vulnerable/deprecated/disallowed findings are present"
 	}
 	return model.AgilityScore{
 		Total:               total,

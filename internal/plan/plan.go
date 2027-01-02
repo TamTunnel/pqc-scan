@@ -290,6 +290,9 @@ func (b *builder) kexWave(findings []model.Finding) []model.WaveEntry {
 			e.ConfigChange = fmt.Sprintf("enable %s for TLS key exchange; keep the classical fallback enabled", target.ID)
 			e.Rollback = fmt.Sprintf("remove %s from the offered groups (e.g. GODEBUG=tlsmlkem=0 for Go services); re-probe to confirm the classical fallback", target.ID)
 			e.Note = fmt.Sprintf("mosca risk %s", riskName(b.rank(f.ID)))
+			if sn := b.scheduleNote(f); sn != "" {
+				e.Note += "; " + sn
+			}
 		}
 		entries = append(entries, entryWithIndex(e, i))
 	}
@@ -325,7 +328,11 @@ func (b *builder) signatureWave(findings []model.Finding) []model.WaveEntry {
 		if ok && e.Status != "" {
 			status = e.Status
 		}
-		needsMigration := status == "quantum-vulnerable" || status == "weak" || status == "broken"
+		// deprecated/disallowed are first-class migration triggers
+		// (v1.4): a sub-384 signature deprecated Dec 30, 2026 must
+		// stay in this wave — dropping it was the status-flip trap.
+		needsMigration := status == "quantum-vulnerable" || status == "weak" || status == "broken" ||
+			status == "deprecated" || status == "disallowed" || status == "degraded"
 		weakenedApproved := (status == "approved" || status == "watch") && b.familyWeakened(b.familyOf(f))
 		if !needsMigration && !weakenedApproved {
 			continue
@@ -368,6 +375,12 @@ func (b *builder) signatureWave(findings []model.Finding) []model.WaveEntry {
 			if why == "" {
 				we.Note += "replacement family weakened in the registry"
 			}
+		}
+		if sn := b.scheduleNote(f); sn != "" {
+			if we.Note != "" && !strings.HasSuffix(we.Note, "; ") {
+				we.Note += "; "
+			}
+			we.Note += sn
 		}
 		entries = append(entries, entryWithIndex(we, i))
 	}
@@ -537,6 +550,36 @@ func (b *builder) sortEntries(in []indexedEntry, compositeFirst bool) []model.Wa
 		out = append(out, e.WaveEntry)
 	}
 	return out
+}
+
+// scheduleNote renders the registry schedule deadline for a finding
+// (v1.4 planner consumes per-class dates): disallowance date plus
+// the hybrid/dual carveout, so a plan entry never reads as "X25519
+// is banned" when X25519MLKEM768 remains legitimate.
+func (b *builder) scheduleNote(f model.Finding) string {
+	e, ok := b.lookup(f.Algorithm)
+	if !ok || (e.DeprecatedAfter == "" && e.DisallowedAfter == "") {
+		return ""
+	}
+	note := ""
+	if e.Status == "deprecated" || e.Status == "disallowed" {
+		note = e.Status + " now; "
+	}
+	if e.DisallowedAfter != "" {
+		note += "disallowed for new use after " + e.DisallowedAfter
+	} else if e.DeprecatedAfter != "" {
+		note += "deprecated after " + e.DeprecatedAfter
+	}
+	if e.Coverage == "category" {
+		note += " (category-covered, not named)"
+	}
+	switch f.Role {
+	case "key-establishment":
+		note += "; classical component may remain inside an approved hybrid (X25519MLKEM768 legitimate)"
+	case "signature":
+		note += "; classical component may remain in a dual signature, verifying old signatures is legacy use"
+	}
+	return note
 }
 
 func riskName(rank int) string {

@@ -31,20 +31,24 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/tamtunnel/pqc-scan/internal/cbom"
+	"github.com/tamtunnel/pqc-scan/internal/evidence"
 	"github.com/tamtunnel/pqc-scan/internal/model"
 	"github.com/tamtunnel/pqc-scan/internal/plan"
 	"github.com/tamtunnel/pqc-scan/internal/policy"
 	"github.com/tamtunnel/pqc-scan/internal/probe"
+	"github.com/tamtunnel/pqc-scan/internal/propose"
 	"github.com/tamtunnel/pqc-scan/internal/registry"
 	"github.com/tamtunnel/pqc-scan/internal/report"
 	"github.com/tamtunnel/pqc-scan/internal/scanner"
 	"github.com/tamtunnel/pqc-scan/internal/score"
 )
 
-// Version is the CLI version (v1.3: + Windows P-256 root distrust date).
-const Version = "1.3.0"
+// Version is the CLI version (v1.4: Dec 30, 2026 NIST schedule,
+// deprecated/disallowed first-class, dual-signed registry 2.1.0).
+const Version = registry.BinaryVersion
 
 var (
 	stdout io.Writer = os.Stdout
@@ -55,7 +59,7 @@ func main() {
 	os.Exit(run(os.Args[1:]))
 }
 
-const usageText = `pqc — read-only post-quantum cryptography scanner (v1.3: scanner + watch + CA chain check incl. Windows P-256 root date)
+const usageText = `pqc — read-only post-quantum cryptography scanner (v1.4: Dec 30 2026 NIST schedule — sub-384 deprecated now, disallowed for new use after 2027-12-31; scanner + watch + CA chain check)
 
 Usage:
   pqc scan <root> [--out dir] [--personal] [--policy file] [--lifetime N] [--migration N] [--hosts h1,h2] [--registry file]
@@ -66,6 +70,8 @@ Usage:
   pqc registry update <path-or-url> [--store dir] [--verify-key file] [--allow-feed-gap] [--scan file]
   pqc rescore --scan file [--registry file] [--store dir] [--verify-key file] [--old-registry file] [--out dir]
   pqc watch --scan file [--state dir] [--store dir] [--registry file] [--verify-key file]
+  pqc evidence --scan file [--out dir]
+  pqc propose --scan file [--root dir]
   pqc version
   pqc help
 
@@ -129,6 +135,11 @@ watch   one-shot check: re-score a stored scan against the active
         "checked, nothing moved". The schedule is the user's (CI
         schedule, cron, human). The watch re-scores known inventory;
         it does not discover new findings — run pqc scan first.
+evidence export PCI DSS 12.3.3 / EO CBOM evidence (evidence.json,
+        evidence.md) from a saved scan.json.
+propose dry-run migration diffs for mechanical fixes (curve-list
+        hybrid pins, Go CurvePreferences, sshd KexAlgorithms).
+        Proposer-only: never applies, never opens a PR.
 version print the version.
 `
 
@@ -158,6 +169,10 @@ func run(args []string) int {
 		return runRescore(args[1:])
 	case "watch":
 		return runWatch(args[1:])
+	case "evidence":
+		return runEvidence(args[1:])
+	case "propose":
+		return runPropose(args[1:])
 	case "version":
 		fmt.Fprintf(stdout, "pqc version %s (read-only scanner; stdlib only)\n", Version)
 		return 0
@@ -261,15 +276,56 @@ func loadRegistry(path string, allowOverride bool) (*registry.Registry, error) {
 // so scan and check cannot disagree about it.
 func defaultFamilyStatus(id string) (string, string, bool) {
 	if strings.HasPrefix(id, "RSA-") || strings.HasPrefix(id, "ECDSA-") ||
-		strings.HasPrefix(id, "DH-") || id == "Ed25519" || id == "X25519" {
-		return "classical", "quantum-vulnerable", true
+		strings.HasPrefix(id, "DH-") || strings.HasPrefix(id, "ECDH") ||
+		id == "DH" || id == "DSA" || id == "Ed25519" || id == "Ed448" ||
+		id == "X25519" || id == "X448" {
+		return "classical", "deprecated", true
 	}
 	switch id {
 	case "UNKNOWN-rsa", "UNKNOWN-dsa", "UNKNOWN-ecdsa",
 		"UNKNOWN-ssh-key", "UNKNOWN-encrypted-key":
-		return "classical", "quantum-vulnerable", true
+		return "classical", "deprecated", true
 	}
 	return "", "", false
+}
+
+// enrichFindings stamps registry-derived Family/Status plus the
+// v1.4 schedule fields (deprecated_after/disallowed_after/coverage)
+// on each finding, with the fail-closed default for unregistered
+// classical IDs. Shared by scan and rescore so a stored scan
+// re-scored under its own registry reproduces its findings exactly.
+func enrichFindings(findings []model.Finding, reg *registry.Registry) {
+	for i := range findings {
+		if e, ok := reg.Lookup(findings[i].Algorithm); ok {
+			findings[i].Family = e.Family
+			findings[i].Status = e.Status
+			findings[i].DeprecatedAfter = e.DeprecatedAfter
+			findings[i].DisallowedAfter = e.DisallowedAfter
+			findings[i].Coverage = e.Coverage
+		} else if fam, status, ok := defaultFamilyStatus(findings[i].Algorithm); ok {
+			findings[i].Family = fam
+			findings[i].Status = status
+			findings[i].DeprecatedAfter = ""
+			findings[i].DisallowedAfter = ""
+			findings[i].Coverage = ""
+		}
+	}
+}
+
+// scoredAtFor returns the scored-at anchor for a stored scan: its
+// recorded ScoredAt when parseable, else the registry date, else
+// today. Watch/rescore verification depends on this anchor being
+// stable across days.
+func scoredAtFor(stored model.ScanResult, reg *registry.Registry) time.Time {
+	if t, err := time.Parse("2006-01-02", stored.ScoredAt); err == nil {
+		return t
+	}
+	if reg != nil {
+		if t, err := time.Parse("2006-01-02", score.RegistryDate(reg.Model())); err == nil {
+			return t
+		}
+	}
+	return time.Now().UTC()
 }
 
 // doScan runs the full scan pipeline for root and returns the result.
@@ -289,27 +345,11 @@ func doScan(root string, lifetimeY, migrationY int, hosts []string, registryFile
 	if findings == nil {
 		findings = []model.Finding{}
 	}
-	// Fill the registry-derived fields the model contract promises:
-	// scanners emit raw canonical IDs; Family/Status come from the
-	// registry lookup here, so scan.json/CBOM/report all agree and the
-	// quantum-vulnerable count in runScan is correct. An algorithm
-	// the registry does not contain gets the fail-closed default
-	// (judge r2 m6) instead of an empty family/status.
-	for i := range findings {
-		if e, ok := reg.Lookup(findings[i].Algorithm); ok {
-			findings[i].Family = e.Family
-			findings[i].Status = e.Status
-		} else if fam, status, ok := defaultFamilyStatus(findings[i].Algorithm); ok {
-			findings[i].Family = fam
-			findings[i].Status = status
-		}
-	}
+	enrichFindings(findings, reg)
 	var probes []model.ProbeResult
 	for _, h := range hosts {
 		pr, err := probe.Probe(strings.TrimSpace(h))
 		if err != nil {
-			// A failed probe is recorded, not fatal: the scan of the
-			// repository itself still stands.
 			fmt.Fprintf(stderr, "pqc: probe %s failed: %v\n", h, err)
 			probes = append(probes, model.ProbeResult{Host: h, Classification: "error", Error: err.Error()})
 			continue
@@ -317,10 +357,8 @@ func doScan(root string, lifetimeY, migrationY int, hosts []string, registryFile
 		probes = append(probes, pr)
 	}
 	stampCADistrust(probes, reg, false)
-	// registry.Load returns the package's own *Registry (which embeds
-	// *model.Registry); score/plan take a *model.Registry, so pass
-	// reg.Model(). This is the one place the two types meet.
-	mosca := score.Mosca(findings, reg.Model(), lifetimeY, migrationY)
+	scoredAt := time.Now().UTC()
+	mosca := score.MoscaAt(findings, reg.Model(), lifetimeY, migrationY, scoredAt)
 	agility := score.Agility(findings, probes, reg.Model())
 	pl := plan.Build(findings, mosca, agility, reg.Model())
 	if probes == nil {
@@ -329,6 +367,7 @@ func doScan(root string, lifetimeY, migrationY int, hosts []string, registryFile
 	return model.ScanResult{
 		Root:            root,
 		RegistryVersion: reg.Version,
+		ScoredAt:        scoredAt.Format("2006-01-02"),
 		Findings:        findings,
 		Probes:          probes,
 		Mosca:           mosca,
@@ -436,10 +475,18 @@ func writeOutputs(outDir string, result model.ScanResult) error {
 	if err := os.WriteFile(filepath.Join(outDir, "cbom.json"), cb, 0o644); err != nil {
 		return fmt.Errorf("write cbom.json: %w", err)
 	}
+	evJSON, err := evidence.JSON(result)
+	if err != nil {
+		return fmt.Errorf("build evidence export: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(outDir, "evidence.json"), append(evJSON, '\n'), 0o644); err != nil {
+		return fmt.Errorf("write evidence.json: %w", err)
+	}
 	for name, content := range map[string]string{
 		"report.md":   report.Markdown(result),
 		"report.html": report.HTML(result),
 		"board.html":  report.Board(result),
+		"evidence.md": evidence.Markdown(result),
 	} {
 		if err := os.WriteFile(filepath.Join(outDir, name), []byte(content), 0o644); err != nil {
 			return fmt.Errorf("write %s: %w", name, err)
@@ -510,14 +557,18 @@ func runScan(args []string) int {
 		fmt.Fprintf(stderr, "pqc scan: %v\n", err)
 		return 1
 	}
-	vuln := 0
+	vuln, sub384 := 0, 0
 	for _, f := range result.Findings {
-		if f.Status == "quantum-vulnerable" {
+		switch f.Status {
+		case "quantum-vulnerable", "deprecated", "disallowed":
 			vuln++
 		}
+		if (f.Status == "deprecated" || f.Status == "disallowed") && f.DisallowedAfter != "" && f.DisallowedAfter <= "2027-12-31" {
+			sub384++
+		}
 	}
-	fmt.Fprintf(stdout, "pqc scan: %d findings (%d quantum-vulnerable), %d probes, agility %d/100; wrote scan.json, cbom.json, report.md, report.html, board.html to %s\n",
-		len(result.Findings), vuln, len(result.Probes), result.Agility.Total, out)
+	fmt.Fprintf(stdout, "pqc scan: %d findings (%d quantum-vulnerable/deprecated/disallowed; sub-384 burn-down %d to zero by 2027-12-31), %d probes, agility %d/100; wrote scan.json, cbom.json, report.md, report.html, board.html, evidence.json, evidence.md to %s\n",
+		len(result.Findings), vuln, sub384, len(result.Probes), result.Agility.Total, out)
 	if len(result.SkippedFiles) > 0 || len(result.SkippedDirs) > 0 {
 		var dirs []string
 		for _, d := range result.SkippedDirs {
@@ -923,7 +974,64 @@ func runReport(args []string) int {
 		fmt.Fprintf(stderr, "pqc report: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "pqc report: regenerated cbom.json, report.md, report.html, board.html in %s\n", *outDir)
+	fmt.Fprintf(stdout, "pqc report: regenerated cbom.json, report.md, report.html, board.html, evidence.json, evidence.md in %s\n", *outDir)
+	return 0
+}
+
+// runEvidence implements `pqc evidence --scan file [--out dir]`:
+// PCI DSS 12.3.3 / EO CBOM evidence export from a saved scan.
+func runEvidence(args []string) int {
+	fs := newFlagSet("evidence")
+	scanFile := fs.String("scan", "", "saved scan JSON file (required)")
+	outDir := fs.String("out", "pqc-out", "output directory")
+	pos, err := parseFlags(fs, args, map[string]bool{"scan": true, "out": true})
+	if err != nil || *scanFile == "" || len(pos) > 0 {
+		fmt.Fprintf(stderr, "pqc evidence: usage: pqc evidence --scan file [--out dir]\n")
+		return 2
+	}
+	stored, err := loadStoredScan(*scanFile)
+	if err != nil {
+		fmt.Fprintf(stderr, "pqc evidence: %v\n", err)
+		return 1
+	}
+	if err := os.MkdirAll(*outDir, 0o755); err != nil {
+		fmt.Fprintf(stderr, "pqc evidence: %v\n", err)
+		return 1
+	}
+	evJSON, err := evidence.JSON(stored)
+	if err != nil {
+		fmt.Fprintf(stderr, "pqc evidence: %v\n", err)
+		return 1
+	}
+	if err := os.WriteFile(filepath.Join(*outDir, "evidence.json"), append(evJSON, '\n'), 0o644); err != nil {
+		fmt.Fprintf(stderr, "pqc evidence: %v\n", err)
+		return 1
+	}
+	if err := os.WriteFile(filepath.Join(*outDir, "evidence.md"), []byte(evidence.Markdown(stored)), 0o644); err != nil {
+		fmt.Fprintf(stderr, "pqc evidence: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "pqc evidence: wrote evidence.json, evidence.md to %s (PCI DSS 12.3.3 / EO CBOM mapping; evidence input, not an attestation)\n", *outDir)
+	return 0
+}
+
+// runPropose implements `pqc propose --scan file [--root dir]`:
+// dry-run migration diffs, proposer-only, never applies.
+func runPropose(args []string) int {
+	fs := newFlagSet("propose")
+	scanFile := fs.String("scan", "", "saved scan JSON file (required)")
+	root := fs.String("root", ".", "repository root the scan paths are relative to")
+	pos, err := parseFlags(fs, args, map[string]bool{"scan": true, "root": true})
+	if err != nil || *scanFile == "" || len(pos) > 0 {
+		fmt.Fprintf(stderr, "pqc propose: usage: pqc propose --scan file [--root dir]\n")
+		return 2
+	}
+	stored, err := loadStoredScan(*scanFile)
+	if err != nil {
+		fmt.Fprintf(stderr, "pqc propose: %v\n", err)
+		return 1
+	}
+	fmt.Fprint(stdout, propose.Render(propose.Propose(*root, stored)))
 	return 0
 }
 

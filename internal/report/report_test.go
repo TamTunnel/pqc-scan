@@ -49,7 +49,11 @@ func syntheticResult() model.ScanResult {
 func TestBoardContainsRequiredSections(t *testing.T) {
 	b := Board(syntheticResult())
 	for _, want := range []string{
-		"3 of 6 findings use quantum-vulnerable cryptography", // exposure sentence
+		"3 of 6 findings use quantum-vulnerable, deprecated or disallowed cryptography", // exposure sentence
+		"Sub-384 burn-down",
+		"December 30, 2026",
+		"guidance, not a mandate",
+		"X25519MLKEM768 stays legitimate",
 		"42/100", // agility total
 		"Family concentration",
 		"Hybrid coverage",

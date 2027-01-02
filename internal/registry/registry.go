@@ -2,10 +2,16 @@
 // v2 schema) and provides lookups for the scorer, planner and policy code.
 //
 // The registry is data, not code: scorer/planner/policy must read algorithm
-// properties (status, family, confidence, replacement candidates, swap cost)
-// from here and must never compare against a literal algorithm name in code.
-// A new algorithm, a new confidence level or a new deprecation date is a
-// registry edit plus a test — never a code change.
+// properties (status, family, confidence, replacement candidates, swap cost,
+// and since v1.4 the per-class deprecated_after/disallowed_after schedule
+// dates plus named-vs-category coverage) from here and must never compare
+// against a literal algorithm name in code. A new algorithm, a new
+// confidence level or a new deprecation date within a schema the binary
+// understands is a registry edit plus a test. A schedule/schema change the
+// binary does NOT understand is refused loudly: registry 2.1.0 carries
+// min_binary_version and per-entry coverage/schedule_* fields that
+// pre-v1.4 strict parsers reject as unknown keys, so an old binary can
+// never silently mis-score the Dec 30, 2026 NIST schedule.
 //
 // YAML parsing: Go's standard library has no YAML parser and v0.1 adds no
 // third-party dependencies, so this package implements a small strict parser
@@ -39,6 +45,13 @@ import (
 
 //go:embed algorithms.yaml
 var algorithmsYAML []byte
+
+// BinaryVersion is this binary's version. A registry whose
+// min_binary_version is newer is refused at load (see parseRegistry):
+// consuming a schedule the scorer does not understand would silently
+// mis-score, which is the one outcome the strict parser exists to
+// prevent. cmd/pqc's Version is this constant.
+const BinaryVersion = "1.4.0"
 
 // Registry is a loaded, indexed view of a model.Registry. It embeds
 // *model.Registry so Version and Algorithms are accessed directly
@@ -142,7 +155,7 @@ func Lookup(reg *model.Registry, id string) (model.AlgorithmEntry, bool) {
 // --- strict YAML-subset parser ---
 
 var (
-	allowedTopKeys = map[string]bool{"version": true, "feed": true, "algorithms": true}
+	allowedTopKeys = map[string]bool{"version": true, "min_binary_version": true, "feed": true, "algorithms": true}
 	// allowedFeedKeys is the exact field set of the feed manifest
 	// block. Unknown fields are rejected, duplicates are rejected,
 	// and all four must be present (previous_version /
@@ -161,6 +174,7 @@ var (
 		"ca_distrust_announced":  true,
 		"ca_root_distrust_after": true, "ca_root_distrust_source": true,
 		"ca_root_distrust_announced": true,
+		"coverage":                   true, "schedule_source": true, "schedule_announced": true,
 	}
 	allowedReplKeys = map[string]bool{"id": true, "family": true, "note": true}
 	allowedFamilies = map[string]bool{
@@ -229,6 +243,15 @@ func parseRegistry(b []byte) (*model.Registry, error) {
 				return nil, err
 			}
 			reg.Version = v
+		case "min_binary_version":
+			if !hasVal {
+				return nil, fmt.Errorf("line %d: min_binary_version requires a scalar value", ln.num)
+			}
+			v, err := parseScalar(val, ln.num)
+			if err != nil {
+				return nil, err
+			}
+			reg.MinBinaryVersion = v
 		case "feed":
 			if hasVal {
 				return nil, fmt.Errorf("line %d: feed must be a block mapping, not a scalar", ln.num)
@@ -251,6 +274,9 @@ func parseRegistry(b []byte) (*model.Registry, error) {
 	}
 	if reg.Version == "" {
 		return nil, fmt.Errorf("registry: missing required top-level key \"version\"")
+	}
+	if reg.MinBinaryVersion != "" && model.CompareVersions(reg.MinBinaryVersion, BinaryVersion) > 0 {
+		return nil, fmt.Errorf("registry %s requires pqc binary >= %s (this binary is %s) — upgrade pqc; refusing to score a schedule this binary does not understand", reg.Version, reg.MinBinaryVersion, BinaryVersion)
 	}
 	// The manifest is the feed's identity: its version must be the
 	// registry's version. Checked here (after the loop) so the two
@@ -659,7 +685,8 @@ func (p *parser) parseAlgorithmField(e *model.AlgorithmEntry, key, val string, h
 		"confidence_source", "confidence_date", "deprecated_after",
 		"disallowed_after", "swap_cost", "size_notes",
 		"ca_distrust_after", "ca_distrust_source", "ca_distrust_announced",
-		"ca_root_distrust_after", "ca_root_distrust_source", "ca_root_distrust_announced":
+		"ca_root_distrust_after", "ca_root_distrust_source", "ca_root_distrust_announced",
+		"coverage", "schedule_source", "schedule_announced":
 		var dst *string
 		switch key {
 		case "family":
@@ -696,6 +723,12 @@ func (p *parser) parseAlgorithmField(e *model.AlgorithmEntry, key, val string, h
 			dst = &e.CARootDistrustSource
 		case "ca_root_distrust_announced":
 			dst = &e.CARootDistrustAnnounced
+		case "coverage":
+			dst = &e.Coverage
+		case "schedule_source":
+			dst = &e.ScheduleSource
+		case "schedule_announced":
+			dst = &e.ScheduleAnnounced
 		}
 		return setScalar(dst)
 	case "role":
@@ -818,6 +851,41 @@ func validateEntry(e model.AlgorithmEntry) error {
 		} else if d.source != "" || d.announced != "" {
 			return fmt.Errorf("algorithm %q has %s_source/%s_announced but no %s_after", e.ID, d.prefix, d.prefix, d.prefix)
 		}
+	}
+	// Schedule provenance (v1.4): once an entry claims the Dec 30
+	// schedule (coverage set, or status deprecated/disallowed) its
+	// dates are policy verdicts and require a source and
+	// announcement date. Pre-2.1 registries carry bare
+	// deprecated/disallowed dates with no provenance fields; those
+	// still load (the scorer consumes the dates) so a 2.0.x store /
+	// last-registry.yaml remains readable. Dates must always be
+	// real YYYY-MM-DD values with deprecated <= disallowed, and
+	// provenance without dates is dead data: refused.
+	if e.Coverage != "" && e.Coverage != "named" && e.Coverage != "category" {
+		return fmt.Errorf("algorithm %q has unknown coverage %q (want named or category)", e.ID, e.Coverage)
+	}
+	if e.DeprecatedAfter != "" || e.DisallowedAfter != "" {
+		claimsSchedule := e.Coverage != "" || e.Status == "deprecated" || e.Status == "disallowed"
+		if claimsSchedule && (strings.TrimSpace(e.ScheduleSource) == "" || e.ScheduleAnnounced == "") {
+			return fmt.Errorf("algorithm %q has schedule dates but no schedule_source or schedule_announced", e.ID)
+		}
+		for _, f := range []struct{ field, value string }{
+			{"deprecated_after", e.DeprecatedAfter},
+			{"disallowed_after", e.DisallowedAfter},
+			{"schedule_announced", e.ScheduleAnnounced},
+		} {
+			if f.value == "" {
+				continue
+			}
+			if _, err := time.Parse("2006-01-02", f.value); err != nil {
+				return fmt.Errorf("algorithm %q has %s %q, want a YYYY-MM-DD date", e.ID, f.field, f.value)
+			}
+		}
+		if e.DeprecatedAfter != "" && e.DisallowedAfter != "" && e.DeprecatedAfter > e.DisallowedAfter {
+			return fmt.Errorf("algorithm %q has deprecated_after %q after disallowed_after %q", e.ID, e.DeprecatedAfter, e.DisallowedAfter)
+		}
+	} else if e.ScheduleSource != "" || e.ScheduleAnnounced != "" || e.Coverage != "" {
+		return fmt.Errorf("algorithm %q has coverage/schedule_source/schedule_announced but no schedule dates", e.ID)
 	}
 	if e.SwapCost != "" && !allowedSwapCosts[e.SwapCost] {
 		return fmt.Errorf("algorithm %q has unknown swap_cost %q", e.ID, e.SwapCost)

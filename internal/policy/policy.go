@@ -43,16 +43,25 @@ type Policy struct {
 
 // DefaultPolicyYAML is the default policy, as a policy file would state
 // it: deny newly introduced classical, quantum-vulnerable algorithms.
-// Hybrid and post-quantum IDs are deliberately absent. UNKNOWN-*
+// Hybrid and post-quantum IDs are deliberately absent. Bare DH and
+// ECDH are listed explicitly (v1.4): the old DH-* pattern never
+// matched the emitted bare "DH" ID and ECDH was not gated at all,
+// so the README deny-list claim was wrong. UNKNOWN-*
 // entries deny the scanner's own uncertainty (judge M4): a finding the
 // scanner could name only as UNKNOWN-rsa/ecdsa/dsa — or an OpenSSH /
 // encrypted key it could not parse — must fail the gate, not pass it.
 const DefaultPolicyYAML = `deny:
   - RSA-*
   - ECDSA-*
+  - DH
   - DH-*
+  - ECDH
+  - ECDH-*
+  - DSA
   - Ed25519
+  - Ed448
   - X25519
+  - X448
   - UNKNOWN-rsa
   - UNKNOWN-dsa
   - UNKNOWN-ecdsa
