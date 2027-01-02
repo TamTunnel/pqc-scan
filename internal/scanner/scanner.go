@@ -268,7 +268,7 @@ func kindOf(path, rel string) scanKind {
 		k |= kindCode
 	case ".pem", ".crt", ".cer", ".key", ".der":
 		k |= kindCert
-	case ".json":
+	case ".json", ".jwks":
 		// JWK/JWKS key files (judge r2 m1): a JSON file holding a
 		// {"kty": ...} key is a key file, not just a manifest.
 		// package.json is routed here too; scanCertFile's JWK branch

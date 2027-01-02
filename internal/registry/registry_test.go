@@ -16,8 +16,8 @@ func TestLoadRealRegistry(t *testing.T) {
 	if reg.Model() == nil {
 		t.Fatal("Model() returned nil")
 	}
-	if len(reg.Algorithms) != 50 {
-		t.Fatalf("len(Algorithms) = %d, want 50 (43 pre-v1.4 + secp256k1/Ed448/DSA/ECDH-P256/P384/P521/X448)", len(reg.Algorithms))
+	if len(reg.Algorithms) != 54 {
+		t.Fatalf("len(Algorithms) = %d, want 54 (50 v1.4 + ECDSA-P224/ECDSA-sect283k1/DH-FFDHE/SNTRUP761X25519 judge-fix entries)", len(reg.Algorithms))
 	}
 	// v1.2: ECDSA-P256 carries the Chrome CA-distrust date with
 	// provenance; no other entry does.

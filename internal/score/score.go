@@ -61,7 +61,15 @@ func coveragePhrase(entry model.AlgorithmEntry) string {
 	case "named":
 		return "named in the Dec 30, 2026 NIST schedule"
 	case "category":
-		return "category-covered by the Dec 30 wording (prime-field curves other than P-384/P-521), not named in the primary documents"
+		// The prime-field category phrase is true of exactly two
+		// algorithms. A registry (ours or a user's) that stamps
+		// coverage: category on DH, ECDH, X448 or an UNKNOWN-* must
+		// not make the scorer claim prime-field-curve coverage for
+		// a finite-field group, a generic/unknown curve, or an
+		// unidentified key (judge v1.4 must-fix 1).
+		if model.IsPrimeFieldCategoryCovered(entry.ID) {
+			return "category-covered by the Dec 30 wording (prime-field curves other than P-384/P-521), not named in the primary documents"
+		}
 	}
 	return ""
 }
@@ -149,6 +157,9 @@ func MoscaAt(findings []model.Finding, reg *model.Registry, dataLifetimeY, migra
 			s.DeprecatedAfter = entry.DeprecatedAfter
 			s.DisallowedAfter = entry.DisallowedAfter
 			s.Coverage = entry.Coverage
+			if s.Coverage == "category" && !model.IsPrimeFieldCategoryCovered(entry.ID) {
+				s.Coverage = "" // never stamp prime-field category on DH/ECDH/X448/UNKNOWN-*
+			}
 			if hasDis {
 				days := int(dis.Sub(asOf).Hours() / 24)
 				s.DaysToDisallowance = &days

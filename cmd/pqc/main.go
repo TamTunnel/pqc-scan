@@ -275,15 +275,24 @@ func loadRegistry(path string, allowOverride bool) (*registry.Registry, error) {
 // variant) keeps no family/status — check does not deny it either,
 // so scan and check cannot disagree about it.
 func defaultFamilyStatus(id string) (string, string, bool) {
+	switch id {
+	case "SNTRUP761X25519":
+		// PQ hybrid: never standalone deprecated X25519.
+		return "hybrid", "approved", true
+	case "DH-FFDHE":
+		// Safe-prime FFDH >=2048: acceptable through 2028.
+		return "classical", "quantum-vulnerable", true
+	case "UNKNOWN-rsa", "UNKNOWN-ecdsa", "UNKNOWN-ssh-key", "UNKNOWN-encrypted-key":
+		// Size/curve/type unknown: quantum-vulnerable, no schedule
+		// date can be stated — not deprecated-now/2027.
+		return "classical", "quantum-vulnerable", true
+	case "UNKNOWN-dsa":
+		return "classical", "disallowed", true
+	}
 	if strings.HasPrefix(id, "RSA-") || strings.HasPrefix(id, "ECDSA-") ||
 		strings.HasPrefix(id, "DH-") || strings.HasPrefix(id, "ECDH") ||
 		id == "DH" || id == "DSA" || id == "Ed25519" || id == "Ed448" ||
 		id == "X25519" || id == "X448" {
-		return "classical", "deprecated", true
-	}
-	switch id {
-	case "UNKNOWN-rsa", "UNKNOWN-dsa", "UNKNOWN-ecdsa",
-		"UNKNOWN-ssh-key", "UNKNOWN-encrypted-key":
 		return "classical", "deprecated", true
 	}
 	return "", "", false
@@ -302,6 +311,9 @@ func enrichFindings(findings []model.Finding, reg *registry.Registry) {
 			findings[i].DeprecatedAfter = e.DeprecatedAfter
 			findings[i].DisallowedAfter = e.DisallowedAfter
 			findings[i].Coverage = e.Coverage
+			if findings[i].Coverage == "category" && !model.IsPrimeFieldCategoryCovered(e.ID) {
+				findings[i].Coverage = ""
+			}
 		} else if fam, status, ok := defaultFamilyStatus(findings[i].Algorithm); ok {
 			findings[i].Family = fam
 			findings[i].Status = status
@@ -563,7 +575,7 @@ func runScan(args []string) int {
 		case "quantum-vulnerable", "deprecated", "disallowed":
 			vuln++
 		}
-		if (f.Status == "deprecated" || f.Status == "disallowed") && f.DisallowedAfter != "" && f.DisallowedAfter <= "2027-12-31" {
+		if model.IsSub384BurnDown(f) {
 			sub384++
 		}
 	}

@@ -128,8 +128,13 @@ func runRegistry(args []string) int {
 		fmt.Fprintf(stderr, "pqc registry update: refused: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "pqc registry: installed version %s (sha256 %s, key fingerprint %s) in %s\n",
-		state.Version, state.Hash, state.KeyFingerprint, store)
+	if state.MLDSAKeyFingerprint != "" {
+		fmt.Fprintf(stdout, "pqc registry: installed version %s (sha256 %s, ed25519 key fingerprint %s, mldsa65 key fingerprint %s) in %s\n",
+			state.Version, state.Hash, state.KeyFingerprint, state.MLDSAKeyFingerprint, store)
+	} else {
+		fmt.Fprintf(stdout, "pqc registry: installed version %s (sha256 %s, ed25519 key fingerprint %s) in %s\n",
+			state.Version, state.Hash, state.KeyFingerprint, store)
+	}
 	if state.Gap {
 		fmt.Fprintf(stdout, "pqc registry: note: installed with a hash-chain gap from version %s (--allow-feed-gap); recorded in feed-state.json\n", state.GapFrom)
 	}

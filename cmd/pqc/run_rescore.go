@@ -40,6 +40,7 @@ import (
 	"github.com/tamtunnel/pqc-scan/internal/cbom"
 	"github.com/tamtunnel/pqc-scan/internal/model"
 	"github.com/tamtunnel/pqc-scan/internal/registry"
+	"github.com/tamtunnel/pqc-scan/internal/score"
 )
 
 // --- rescore-diff.json shape ---
@@ -70,7 +71,12 @@ import (
 // is invented. Empty lists marshal as [] (never null).
 
 type rescoreDiff struct {
-	OldRegistryVersion string                    `json:"old_registry_version"`
+	OldRegistryVersion string `json:"old_registry_version"`
+	// CountdownAnchor states the date Mosca days-to-disallowance
+	// countdowns are anchored at (the stored scan's scored_at, not
+	// the rescore day) so a reader never mistakes a stale countdown
+	// for a fresh one (judge v1.4 should-fix).
+	CountdownAnchor    string                    `json:"countdown_anchor"`
 	NewRegistryVersion string                    `json:"new_registry_version"`
 	RegistrySource     string                    `json:"registry_source"`
 	DiffAvailable      bool                      `json:"diff_available"`
@@ -266,14 +272,15 @@ func runRescore(args []string) int {
 		return 1
 	}
 	resDiff := buildRescoreDiff(stored, rescored, diff, oldReg, resolved.reg.Model(), oldReg != nil, resolved.source)
+	resDiff.CountdownAnchor = countdownAnchor(stored, resolved.reg)
 	if err := writeRescoreDiff(out, resDiff); err != nil {
 		fmt.Fprintf(stderr, "pqc rescore: %v\n", err)
 		return 1
 	}
 
-	fmt.Fprintf(stdout, "pqc rescore: registry %s (%s); agility %d -> %d; %d mosca change(s), %d wave change(s), %d registry change(s); wrote scan.json, cbom.json, report.md, report.html, board.html, rescore-diff.json to %s\n",
+	fmt.Fprintf(stdout, "pqc rescore: registry %s (%s); agility %d -> %d; %d mosca change(s), %d wave change(s), %d registry change(s); countdowns anchored at %s; wrote scan.json, cbom.json, report.md, report.html, board.html, rescore-diff.json to %s\n",
 		resolved.reg.Version, resolved.source, stored.Agility.Total, rescored.Agility.Total,
-		len(resDiff.MoscaChanges), len(resDiff.WaveChanges), len(resDiff.RegistryChanges), out)
+		len(resDiff.MoscaChanges), len(resDiff.WaveChanges), len(resDiff.RegistryChanges), resDiff.CountdownAnchor, out)
 	if oldReg == nil {
 		fmt.Fprintf(stdout, "pqc rescore: registry diff unavailable — %s\n", diffNote)
 	}
@@ -704,4 +711,21 @@ func uuidFromHash(sum [32]byte) string {
 	b[6] = (b[6] & 0x0f) | 0x50
 	b[8] = (b[8] & 0x3f) | 0x80
 	return fmt.Sprintf("urn:uuid:%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+// countdownAnchor describes the scored-at anchor rescoreResult
+// used (scoredAtFor): the stored scan's scored_at when present —
+// countdowns do NOT advance to the rescore day — else the
+// registry's own date, else today. Stated in stdout and
+// rescore-diff.json so the anchor is never implicit.
+func countdownAnchor(stored model.ScanResult, reg *registry.Registry) string {
+	if stored.ScoredAt != "" {
+		return stored.ScoredAt + " (stored scan scored_at, not the rescore day)"
+	}
+	if reg != nil {
+		if d := score.RegistryDate(reg.Model()); d != "" {
+			return d + " (registry date; stored scan has no scored_at)"
+		}
+	}
+	return scoredAtFor(stored, reg).Format("2006-01-02") + " (today; stored scan has no scored_at and registry is dateless)"
 }

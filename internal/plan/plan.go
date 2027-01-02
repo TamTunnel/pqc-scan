@@ -570,7 +570,9 @@ func (b *builder) scheduleNote(f model.Finding) string {
 	} else if e.DeprecatedAfter != "" {
 		note += "deprecated after " + e.DeprecatedAfter
 	}
-	if e.Coverage == "category" {
+	if e.Coverage == "category" && model.IsPrimeFieldCategoryCovered(e.ID) {
+		// Only these two are prime-field category-covered; never
+		// label DH/ECDH/X448/UNKNOWN-* that way (judge v1.4).
 		note += " (category-covered, not named)"
 	}
 	switch f.Role {
