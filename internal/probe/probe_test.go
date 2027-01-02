@@ -338,19 +338,21 @@ func singleGroupRejectingConfig(leaf tls.Certificate) *tls.Config {
 	base := &tls.Config{Certificates: []tls.Certificate{leaf}}
 	base.GetConfigForClient = func(hi *tls.ClientHelloInfo) (*tls.Config, error) {
 		c := &tls.Config{Certificates: []tls.Certificate{leaf}}
-		for _, pref := range []uint16{uint16(tls.X25519), uint16(tls.CurveP256), uint16(tls.CurveP384)} {
+		// Offer ONLY the most-preferred classical group present:
+		// Go >=1.26.12/1.27.5 servers prefer P-384 by default
+		// regardless of CurvePreferences order, so offering all
+		// three no longer mimics the Dec 3 host (it picks P-384).
+		for _, pref := range []tls.CurveID{tls.X25519, tls.CurveP256, tls.CurveP384} {
+			found := false
 			for _, offered := range hi.SupportedCurves {
-				if uint16(offered) != pref {
-					continue
+				if offered == pref {
+					found = true
+					break
 				}
-				switch pref {
-				case uint16(tls.X25519):
-					c.CurvePreferences = append(c.CurvePreferences, tls.X25519)
-				case uint16(tls.CurveP256):
-					c.CurvePreferences = append(c.CurvePreferences, tls.CurveP256)
-				case uint16(tls.CurveP384):
-					c.CurvePreferences = append(c.CurvePreferences, tls.CurveP384)
-				}
+			}
+			if found {
+				c.CurvePreferences = []tls.CurveID{pref}
+				break
 			}
 		}
 		if len(c.CurvePreferences) == 0 {

@@ -3,8 +3,11 @@ package scanner
 import (
 	"bytes"
 	"crypto"
+	"crypto/dsa"
+	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
@@ -176,6 +179,8 @@ func scanOneJWK(bs *builders, rel string, k jwkKey) {
 			algo, curve = "ECDSA-P384", "P-384"
 		case "P-521":
 			algo, curve = "ECDSA-P521", "P-521"
+		case "SECP256K1":
+			algo, curve = "ECDSA-secp256k1", "secp256k1"
 		}
 		if algo == "" {
 			algo = "UNKNOWN-ecdsa"
@@ -185,7 +190,15 @@ func scanOneJWK(bs *builders, rel string, k jwkKey) {
 		b.add(0, fmt.Sprintf("JWK EC key%s fingerprint=%s", kid, hex.EncodeToString(fp[:])), 0.85)
 		b.setCurve(curve)
 	case "OKP":
-		if strings.EqualFold(k.Crv, "Ed25519") {
+		if strings.EqualFold(k.Crv, "Ed448") || strings.EqualFold(k.Crv, "X448") {
+			algo, role := "Ed448", "signature"
+			if strings.EqualFold(k.Crv, "X448") {
+				algo, role = "X448", "key-establishment"
+			}
+			fp := sha256.Sum256([]byte(k.X))
+			b := bs.get("cert", algo, role, rel, "jwk", false)
+			b.add(0, fmt.Sprintf("JWK %s key%s fingerprint=%s", algo, kid, hex.EncodeToString(fp[:])), 0.85)
+		} else if strings.EqualFold(k.Crv, "Ed25519") {
 			fp := sha256.Sum256([]byte(k.X))
 			b := bs.get("cert", "Ed25519", "signature", rel, "jwk", false)
 			b.add(0, fmt.Sprintf("JWK Ed25519 key%s fingerprint=%s", kid, hex.EncodeToString(fp[:])), 0.85)
@@ -300,6 +313,17 @@ func certSig(cert *x509.Certificate) (string, int, string, float64) {
 		return ecdsaCert(cert, "ECDSA-P521")
 	case x509.PureEd25519:
 		return "Ed25519", 0, "", 0.95
+	case x509.DSAWithSHA1, x509.DSAWithSHA256:
+		// DSA certificates were silently dropped before v1.4
+		// (unknown signature algorithm + unmapped public key).
+		// DSA signing is disallowed now — never drop it.
+		return "DSA", 0, "", 0.95
+	case x509.MLDSA44:
+		return "ML-DSA-44", 0, "", 0.95
+	case x509.MLDSA65:
+		return "ML-DSA-65", 0, "", 0.95
+	case x509.MLDSA87:
+		return "ML-DSA-87", 0, "", 0.95
 	}
 	// Unknown signature algorithm: fall back to the public key type.
 	return pubKeyAlg(cert.PublicKey)
@@ -340,6 +364,29 @@ func pubKeyAlg(pub crypto.PublicKey) (string, int, string, float64) {
 		return "UNKNOWN-ecdsa", 0, "", 0.5
 	case ed25519.PublicKey:
 		return "Ed25519", 0, "", 0.95
+	case *dsa.PublicKey:
+		return "DSA", 0, "", 0.95
+	case *mldsa.PublicKey:
+		switch k.Parameters().String() {
+		case "ML-DSA-44":
+			return "ML-DSA-44", 0, "", 0.95
+		case "ML-DSA-87":
+			return "ML-DSA-87", 0, "", 0.95
+		default:
+			return "ML-DSA-65", 0, "", 0.95
+		}
+	case *ecdh.PublicKey:
+		switch k.Curve() {
+		case ecdh.X25519():
+			return "X25519", 0, "", 0.95
+		case ecdh.P256():
+			return "ECDH-P256", 0, "P-256", 0.95
+		case ecdh.P384():
+			return "ECDH-P384", 0, "P-384", 0.95
+		case ecdh.P521():
+			return "ECDH-P521", 0, "P-521", 0.95
+		}
+		return "ECDH", 0, "", 0.6
 	}
 	return "", 0, "", 0
 }
@@ -485,7 +532,9 @@ func parseOpenSSHPubBlob(pub []byte) (algo string, keySize int, curve string, ok
 	case "ecdsa-sha2-nistp521":
 		return "ECDSA-P521", 0, "P-521", true
 	case "ssh-dss":
-		return "UNKNOWN-dsa", 0, "", true
+		return "DSA", 0, "", true
+	case "ssh-ed448":
+		return "Ed448", 0, "", true
 	}
 	return "UNKNOWN-ssh-key", 0, "", true
 }
@@ -568,7 +617,8 @@ func scanPrivateKey(bs *builders, rel string, key crypto.PrivateKey, der []byte)
 // sign; RSA/DH/X25519 keys are key-establishment material.
 func keyRole(algo string) string {
 	switch algo {
-	case "Ed25519", "ECDSA-P256", "ECDSA-P384", "ECDSA-P521":
+	case "Ed25519", "Ed448", "ECDSA-P256", "ECDSA-P384", "ECDSA-P521",
+		"ECDSA-secp256k1", "DSA", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87", "SLH-DSA":
 		return "signature"
 	}
 	return "key-establishment"
@@ -594,6 +644,27 @@ func privKeyAlg(key crypto.PrivateKey) (string, int, string, float64) {
 		return "UNKNOWN-ecdsa", 0, "", 0.5
 	case ed25519.PrivateKey:
 		return "Ed25519", 0, "", 0.95
+	case *mldsa.PrivateKey:
+		switch k.PublicKey().Parameters().String() {
+		case "ML-DSA-44":
+			return "ML-DSA-44", 0, "", 0.95
+		case "ML-DSA-87":
+			return "ML-DSA-87", 0, "", 0.95
+		default:
+			return "ML-DSA-65", 0, "", 0.95
+		}
+	case *ecdh.PrivateKey:
+		switch k.Curve() {
+		case ecdh.X25519():
+			return "X25519", 0, "", 0.95
+		case ecdh.P256():
+			return "ECDH-P256", 0, "P-256", 0.95
+		case ecdh.P384():
+			return "ECDH-P384", 0, "P-384", 0.95
+		case ecdh.P521():
+			return "ECDH-P521", 0, "P-521", 0.95
+		}
+		return "ECDH", 0, "", 0.6
 	}
 	// crypto/ecdh keys are not produced by the stdlib x509 key parsers,
 	// so anything unrecognized here is genuinely unknown.

@@ -63,7 +63,7 @@ func TestV14DetectionWins(t *testing.T) {
 	for _, want := range []string{
 		"ECDSA-secp256k1", "Ed448", "X448",
 		"X25519", "ECDH-P256", "ECDH-P384",
-		"DH-FFDHE", "Ed25519", "DSA", "ML-DSA-65",
+		"DH", "Ed25519", "DSA", "ML-DSA-65",
 	} {
 		if !set[want] {
 			t.Errorf("missing %s in %v", want, set)

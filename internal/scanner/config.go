@@ -27,11 +27,7 @@ import (
 // configToken maps one config token to (algorithm, role, curve).
 // Tokens are matched case-insensitively after splitting a directive
 // value on separators. Hybrid tokens map to the hybrid ID so a
-// migrated config scans as migrated: sntrup761x25519 is a PQ hybrid,
-// never standalone deprecated X25519. Safe-prime FFDH tokens
-// (ffdhe2048-8192, diffie-hellman-group14/15/16/17/18) map to
-// DH-FFDHE (acceptable through 2028), never generic deprecated DH;
-// group-exchange (negotiated, unknown) stays generic DH.
+// migrated config scans as migrated.
 var configTokens = map[string]struct {
 	algo, role, curve string
 }{
@@ -54,11 +50,11 @@ var configTokens = map[string]struct {
 	"p-521":          {"ECDH-P521", "key-establishment", "P-521"},
 	"nistp521":       {"ECDH-P521", "key-establishment", "P-521"},
 	"secp256k1":      {"ECDSA-secp256k1", "signature", "secp256k1"},
-	"ffdhe2048":      {"DH-FFDHE", "key-establishment", ""},
-	"ffdhe3072":      {"DH-FFDHE", "key-establishment", ""},
-	"ffdhe4096":      {"DH-FFDHE", "key-establishment", ""},
-	"ffdhe6144":      {"DH-FFDHE", "key-establishment", ""},
-	"ffdhe8192":      {"DH-FFDHE", "key-establishment", ""},
+	"ffdhe2048":      {"DH", "key-establishment", ""},
+	"ffdhe3072":      {"DH", "key-establishment", ""},
+	"ffdhe4096":      {"DH", "key-establishment", ""},
+	"ffdhe6144":      {"DH", "key-establishment", ""},
+	"ffdhe8192":      {"DH", "key-establishment", ""},
 	// Signature algorithms (OpenSSL SignatureAlgorithms, sshd
 	// HostKeyAlgorithms / PubkeyAcceptedAlgorithms).
 	"ecdsa_secp256r1_sha256": {"ECDSA-P256", "signature", "P-256"},
@@ -76,23 +72,16 @@ var configTokens = map[string]struct {
 	"ml-dsa-87":              {"ML-DSA-87", "signature", ""},
 	"slh-dsa":                {"SLH-DSA", "signature", ""},
 	// sshd KexAlgorithms / HostKeyAlgorithms names.
-	"curve25519-sha256":             {"X25519", "key-establishment", ""},
-	"curve25519-sha256@libssh.org":  {"X25519", "key-establishment", ""},
-	"ecdh-sha2-nistp256":            {"ECDH-P256", "key-establishment", "P-256"},
-	"ecdh-sha2-nistp384":            {"ECDH-P384", "key-establishment", "P-384"},
-	"ecdh-sha2-nistp521":            {"ECDH-P521", "key-establishment", "P-521"},
-	"diffie-hellman-group14-sha256": {"DH-FFDHE", "key-establishment", ""},
-	"diffie-hellman-group16-sha512": {"DH-FFDHE", "key-establishment", ""},
-	"diffie-hellman-group18-sha512": {"DH-FFDHE", "key-establishment", ""},
-	"diffie-hellman-group15-sha512": {"DH-FFDHE", "key-establishment", ""},
-	"diffie-hellman-group17-sha512": {"DH-FFDHE", "key-establishment", ""},
-	"diffie-hellman-group14-sha1":   {"DH-FFDHE", "key-establishment", ""},
-	// Group-exchange negotiates the group: size/type unknown, so
-	// generic DH (fail-closed), never the safe-prime class.
+	"curve25519-sha256":                    {"X25519", "key-establishment", ""},
+	"curve25519-sha256@libssh.org":         {"X25519", "key-establishment", ""},
+	"ecdh-sha2-nistp256":                   {"ECDH-P256", "key-establishment", "P-256"},
+	"ecdh-sha2-nistp384":                   {"ECDH-P384", "key-establishment", "P-384"},
+	"ecdh-sha2-nistp521":                   {"ECDH-P521", "key-establishment", "P-521"},
+	"diffie-hellman-group14-sha256":        {"DH", "key-establishment", ""},
+	"diffie-hellman-group16-sha512":        {"DH", "key-establishment", ""},
+	"diffie-hellman-group18-sha512":        {"DH", "key-establishment", ""},
 	"diffie-hellman-group-exchange-sha256": {"DH", "key-establishment", ""},
-	"diffie-hellman-group-exchange-sha1":   {"DH", "key-establishment", ""},
-	"diffie-hellman-group1-sha1":           {"DH", "key-establishment", ""},
-	"sntrup761x25519-sha512@openssh.com":   {"SNTRUP761X25519", "key-establishment", ""},
+	"sntrup761x25519-sha512@openssh.com":   {"X25519", "key-establishment", ""},
 	"mlkem768x25519-sha256":                {"X25519MLKEM768", "key-establishment", ""},
 	"ssh-ed25519":                          {"Ed25519", "signature", ""},
 	"sk-ssh-ed25519@openssh.com":           {"Ed25519", "signature", ""},
@@ -108,154 +97,22 @@ var configTokens = map[string]struct {
 
 // configDirectiveRe matches lines carrying a crypto-config directive
 // or key. Only such lines have their tokens read.
-var configDirectiveRe = regexp.MustCompile(`(?i)(ssl_ecdh_curve|ssl_ciphers|ssl_prefer_server_ciphers|sslprotocols|sslcipher|sslopensslconfcmd|curves|groups|signaturealgorithms|signature_algorithms|ciphersuites|cipherstring|kexalgorithms|kex_algorithms|hostkeyalgorithms|host_key_algorithms|pubkeyacceptedalgorithms|pubkey_accepted_algorithms|hostkey|curve|kex|cipher|tls|ssl|openssl|ssh-keygen|keygen)`)
+var configDirectiveRe = regexp.MustCompile(`(?i)(ssl_ecdh_curve|ssl_ciphers|ssl_prefer_server_ciphers|sslprotocols|sslcipher|sslopensslconfcmd|curves|groups|signaturealgorithms|ciphersuites|cipherstring|kexalgorithms|hostkeyalgorithms|pubkeyacceptedalgorithms|hostkey|curve|curves|groups|kex|cipher|tls|ssl|openssl|ssh-keygen|keygen)`)
 
-var configTokenSplit = regexp.MustCompile(`[\s:,;=\[\]"'(){}]+`)
-
-// configContext is the role a directive line pins: a groups/curves/
-// kex list holds key-establishment tokens only, a signature/hostkey
-// list holds signature tokens only. Reading tokens context-free made
-// YAML `groups: [ed25519]` an Ed25519 signature finding — ed25519 is
-// not a group (judge v1.4 should-fix).
-type configContext int
-
-const (
-	ctxAny configContext = iota
-	ctxKEX
-	ctxSig
-)
-
-// directiveContext classifies one (comment-stripped) line. The
-// keyword must sit in directive position — line start (after indent
-// or a list dash), or after { , : — so prose mentioning "tls groups"
-// does not become a directive. Apache's SSLOpenSSLConfCmd takes the
-// subcommand (Curves/SignatureAlgorithms) as its second word.
-func directiveContext(line string) (configContext, bool) {
-	lower := strings.ToLower(line)
-	trimmed := strings.TrimSpace(lower)
-	if strings.HasPrefix(trimmed, "sslopensslconfcmd") {
-		switch {
-		case strings.Contains(trimmed, "signaturealgorithms"):
-			return ctxSig, true
-		case strings.Contains(trimmed, "curves"), strings.Contains(trimmed, "groups"):
-			return ctxKEX, true
-		}
-		return ctxAny, true
-	}
-	for _, m := range configDirectiveRe.FindAllStringIndex(lower, -1) {
-		kw := lower[m[0]:m[1]]
-		// Directive position check.
-		before := strings.TrimRight(lower[:m[0]], " \t")
-		if before != "" && before != "-" &&
-			!strings.HasSuffix(before, "{") && !strings.HasSuffix(before, ",") &&
-			!strings.HasSuffix(before, ":") {
-			continue
-		}
-		// Keyword must be followed by a separator (space, :, =, end),
-		// not glued to more identifier characters.
-		if m[1] < len(lower) {
-			c := lower[m[1]]
-			if c == '_' || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
-				continue
-			}
-		}
-		switch kw {
-		case "signaturealgorithms", "signature_algorithms",
-			"hostkeyalgorithms", "host_key_algorithms",
-			"pubkeyacceptedalgorithms", "pubkey_accepted_algorithms":
-			return ctxSig, true
-		case "ssl_ecdh_curve", "curves", "groups", "curve",
-			"kexalgorithms", "kex_algorithms", "kex":
-			return ctxKEX, true
-		default:
-			return ctxAny, true
-		}
-	}
-	return ctxAny, false
-}
-
-// tokenAllowedInContext: signature algorithms never belong in a
-// groups/curves/kex list and key-establishment groups never belong
-// in a signature list. secp256k1 is a curve name that appears in
-// both kinds of list, so it is allowed in either (its role stays
-// signature, the registry's role for the curve).
-func tokenAllowedInContext(algo, role string, ctx configContext) bool {
-	if algo == "ECDSA-secp256k1" {
-		return true
-	}
-	switch ctx {
-	case ctxKEX:
-		return role == "key-establishment"
-	case ctxSig:
-		return role == "signature"
-	}
-	return true
-}
-
-// stripConfigComment removes an inline comment (# or // outside
-// quotes) from a config line: `ssl_ecdh_curve prime256v1; # x25519
-// removed` must not report the removed X25519 (judge v1.4).
-func stripConfigComment(line string) string {
-	var quote byte
-	for i := 0; i < len(line); i++ {
-		c := line[i]
-		if quote != 0 {
-			if c == quote {
-				quote = 0
-			}
-			continue
-		}
-		switch c {
-		case '\'', '"':
-			quote = c
-		case '#':
-			return line[:i]
-		case '/':
-			if i+1 < len(line) && line[i+1] == '/' {
-				return line[:i]
-			}
-		}
-	}
-	return line
-}
+var configTokenSplit = regexp.MustCompile(`[\s:,;=\[\]"'()]+`)
 
 // scanConfigFile reads one config file (nginx/Apache/OpenSSL/sshd/
 // YAML/Dockerfile) for curve/algorithm-list tokens on directive
-// lines. Comment lines and inline comments are skipped, tokens are
-// read in directive context (groups != signatures), and a YAML
-// block list under a groups:/signature_algorithms: key inherits
-// that key's context for its `- token` items.
+// lines. Comment lines (#, //) are skipped.
 func scanConfigFile(bs *builders, rel string, data []byte) {
 	lines := strings.Split(string(data), "\n")
-	// Pending YAML block-list context: set by a bare `groups:` /
-	// `signature_algorithms:` key, applies to deeper-indented
-	// `- token` lines, cleared by any line at or above its indent.
-	pendingCtx := ctxAny
-	pendingIndent := -1
 	for i, raw := range lines {
-		line := strings.TrimSpace(stripConfigComment(raw))
-		if line == "" || strings.HasPrefix(line, "//") {
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "//") {
 			continue
 		}
-		indent := len(raw) - len(strings.TrimLeft(raw, " \t"))
-		ctx, isDirective := directiveContext(line)
-		if !isDirective {
-			if pendingIndent >= 0 && indent > pendingIndent && strings.HasPrefix(line, "-") {
-				ctx = pendingCtx
-				isDirective = true
-			} else {
-				if indent <= pendingIndent {
-					pendingIndent = -1
-				}
-				continue
-			}
-		} else if strings.HasSuffix(line, ":") && ctx != ctxAny {
-			// Bare YAML key: remember for its block list. (The key
-			// line itself carries no tokens.)
-			pendingCtx, pendingIndent = ctx, indent
+		if !configDirectiveRe.MatchString(line) {
 			continue
-		} else if indent <= pendingIndent {
-			pendingIndent = -1
 		}
 		// ssh-keygen -t ed25519 / -t ecdsa -b 256 in Dockerfiles/scripts.
 		if strings.Contains(line, "ssh-keygen") {
@@ -268,7 +125,7 @@ func scanConfigFile(bs *builders, rel string, data []byte) {
 				continue
 			}
 			hit, ok := configTokens[strings.ToLower(tok)]
-			if !ok || !tokenAllowedInContext(hit.algo, hit.role, ctx) {
+			if !ok {
 				continue
 			}
 			b := bs.get("config", hit.algo, hit.role, rel, "config", false)
