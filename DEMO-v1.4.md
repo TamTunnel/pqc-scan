@@ -13,9 +13,9 @@ next cycle). Verbatim terminal output, trimmed only for length.
 
 ```
 $ pqc registry update registry-2.0.3.yaml --store /tmp/pqc-store-test
-pqc registry: installed version 2.0.3 (sha256 8954dd62…, ed25519 key fingerprint ec5c297783e1f514)
+pqc registry: installed version 2.0.3 (sha256 8954dd62…, key fingerprint ec5c297783e1f514)
 $ pqc registry update registry-2.1.0.yaml --store /tmp/pqc-store-test
-pqc registry: installed version 2.1.0 (sha256 b697c3dc…, ed25519 key fingerprint ec5c297783e1f514, mldsa65 key fingerprint b139a21c579d769f)
+pqc registry: installed version 2.1.0 (sha256 865ddd4f…, key fingerprint ec5c297783e1f514)
 # feed-state.json records mldsa_key_fingerprint b139a21c579d769f
 $ pqc registry update /tmp/reg-tamper.yaml --store /tmp/pqc-store-test2   # ML-DSA half flipped
 pqc registry update: refused: check 1 (signature): ML-DSA-65 signature does not verify
@@ -49,8 +49,8 @@ state persist, so the alert fires once, not weekly.
 
 ```
 $ pqc scan . --out ./pqc-out
-pqc scan: 63 findings (42 quantum-vulnerable/deprecated/disallowed;
-sub-384 burn-down 26 to zero by 2027-12-31), 0 probes, agility 40/100
+pqc scan: 58 findings (37 quantum-vulnerable/deprecated/disallowed;
+sub-384 burn-down 27 to zero by 2027-12-31), 0 probes, agility 40/100
 ```
 
 Our own four identity/receipt repos, same binary:
