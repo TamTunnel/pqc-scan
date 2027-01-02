@@ -29,8 +29,8 @@ func TestMoscaHighForRSA2048LongLifetime(t *testing.T) {
 	if s.Risk != "high" {
 		t.Errorf("Risk = %q, want high (reason: %s)", s.Risk, s.Reason)
 	}
-	if s.Deadline != "2035" {
-		t.Errorf("Deadline = %q, want 2035 (15y lifetime + 2y migration crosses 2035)", s.Deadline)
+	if s.Deadline != "2032-12-31" {
+		t.Errorf("Deadline = %q, want 2032-12-31 (registry disallowed_after; 15y+2y crosses it)", s.Deadline)
 	}
 	if s.DataLifetimeY != 15 || s.MigrationY != 2 {
 		t.Errorf("lifetime/migration = %d/%d, want 15/2", s.DataLifetimeY, s.MigrationY)
@@ -48,10 +48,11 @@ func TestMoscaHorizonBands(t *testing.T) {
 		wantRisk            string
 		wantDeadline        string
 	}{
-		{2, 1, "low", "2030"},    // horizon inside 2030, short migration
-		{1, 3, "medium", "2030"}, // horizon inside 2030, but a 3y migration eats the window
-		{4, 1, "high", "2030"},   // crosses 2030
-		{8, 2, "high", "2035"},   // crosses 2035
+		// Anchored at the registry date (2026-12-30); RSA-2048 is
+		// deprecated after 2028-12-31, disallowed after 2032-12-31.
+		{0, 1, "low", "2032-12-31"},  // horizon inside deprecation, short migration
+		{2, 1, "high", "2028-12-31"}, // crosses deprecation
+		{8, 2, "high", "2032-12-31"}, // crosses disallowance
 	}
 	for _, tc := range cases {
 		scores := Mosca([]model.Finding{{ID: "f1", Algorithm: "RSA-2048", Role: "key-establishment"}}, reg, tc.lifetime, tc.migration)

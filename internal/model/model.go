@@ -1,17 +1,21 @@
 // Package model defines the shared types every pqc-scan package uses.
-// FROZEN CONTRACT for Phase 1 (v0.1): subagents must NOT change this file.
-// If a type is missing, add a field only by agreement with the coordinator
-// (i.e. do not silently change it — report the gap in your final report).
+// v1.4 additions are additive fields only (schedule dates, coverage,
+// countdown, scored-at) so pre-v1.4 scan.json files still parse; a
+// re-score under registry 2.1.0 will not DeepEqual a pre-v1.4 scan,
+// which is intentional and messaged: re-scan.
 package model
 
-import "strings"
+import (
+	"strconv"
+	"strings"
+)
 
 // Finding is one distinct crypto use in one file, or one probe/cert fact.
 // Counting unit (Dec 1 validation): one algorithm+role per file. Import
 // lines count only when they are the sole evidence in that file.
 type Finding struct {
 	ID         string  `json:"id"`        // deterministic: source|algorithm|file|line
-	Source     string  `json:"source"`    // code | cert | probe | manifest
+	Source     string  `json:"source"`    // code | cert | probe | manifest | config | ssh
 	Algorithm  string  `json:"algorithm"` // canonical registry ID, see Registry IDs below
 	Role       string  `json:"role"`      // key-establishment | signature | hash | symmetric | random | password-hash
 	File       string  `json:"file,omitempty"`
@@ -26,12 +30,21 @@ type Finding struct {
 	Host       string  `json:"host,omitempty"` // probe findings only
 	// Registry-derived, filled by score/plan via registry lookup, not by scanners:
 	Family string `json:"family,omitempty"`
-	Status string `json:"status,omitempty"` // quantum-vulnerable | approved | watch | sound | weak | broken
+	Status string `json:"status,omitempty"` // quantum-vulnerable | deprecated | disallowed | approved | watch | degraded | sound | weak | broken
+	// Schedule fields stamped from the registry entry at scan/rescore
+	// time (v1.4): the per-class NIST transition dates that the
+	// scorer/planner/report consume. Coverage is "named" when NIST
+	// names the algorithm, "category" when it is covered only by
+	// category wording (X25519, secp256k1), "" otherwise.
+	DeprecatedAfter string `json:"deprecated_after,omitempty"`
+	DisallowedAfter string `json:"disallowed_after,omitempty"`
+	Coverage        string `json:"coverage,omitempty"` // named | category
 }
 
 // Canonical registry IDs scanners MUST emit (exact strings, case-sensitive).
 // RSA-1024, RSA-2048, RSA-3072, RSA-4096, ECDSA-P256, ECDSA-P384, ECDSA-P521,
-// Ed25519, DH, ECDH, X25519, X25519MLKEM768, ML-KEM-512, ML-KEM-768, ML-KEM-1024,
+// ECDSA-secp256k1, Ed25519, Ed448, DSA, DH, ECDH, ECDH-P256, ECDH-P384,
+// ECDH-P521, X25519, X448, X25519MLKEM768, ML-KEM-512, ML-KEM-768, ML-KEM-1024,
 // ML-DSA-44, ML-DSA-65, ML-DSA-87, SLH-DSA, HQC-128, HQC-192, HQC-256,
 // SHA-256, SHA-384, SHA-512, SHA-1, MD5, DES, 3DES, AES-128-GCM, AES-256-GCM,
 // bcrypt, HMAC-SHA1, HMAC-SHA256, CSPRNG, PRNG-WEAK.
@@ -186,7 +199,7 @@ func (c ChainCert) IsRootForEvidence(legacyAnchor bool) bool {
 // evidence predates self_signed recording, so the anchor-as-root
 // fallback in IsRootForEvidence applies.
 func LegacyAnchorEvidence(probes []ProbeResult, scanRegistryVersion string) bool {
-	if scanRegistryVersion >= "2.0.3" {
+	if CompareVersions(scanRegistryVersion, "2.0.3") >= 0 {
 		return false
 	}
 	for _, p := range probes {
@@ -197,6 +210,42 @@ func LegacyAnchorEvidence(probes []ProbeResult, scanRegistryVersion string) bool
 		}
 	}
 	return true
+}
+
+// CompareVersions compares dotted-numeric versions numerically per
+// segment (2.0.10 > 2.0.9); a missing segment counts as 0 and a
+// non-numeric segment compares lexically. Returns -1, 0 or 1.
+func CompareVersions(a, b string) int {
+	as, bs := strings.Split(a, "."), strings.Split(b, ".")
+	n := len(as)
+	if len(bs) > n {
+		n = len(bs)
+	}
+	for i := 0; i < n; i++ {
+		var av, bv string
+		if i < len(as) {
+			av = as[i]
+		}
+		if i < len(bs) {
+			bv = bs[i]
+		}
+		if av == bv {
+			continue
+		}
+		ai, aerr := strconv.Atoi(av)
+		bi, berr := strconv.Atoi(bv)
+		if aerr == nil && berr == nil {
+			if ai < bi {
+				return -1
+			}
+			return 1
+		}
+		if av < bv {
+			return -1
+		}
+		return 1
+	}
+	return 0
 }
 
 // SkippedFile is one file the scanner could not or did not read, so a
@@ -217,9 +266,15 @@ type SkippedDir struct {
 
 // Registry is the versioned algorithms.yaml (v2 schema).
 type Registry struct {
-	Version    string           `yaml:"version" json:"version"`
-	Feed       *FeedManifest    `yaml:"feed,omitempty" json:"feed,omitempty"`
-	Algorithms []AlgorithmEntry `yaml:"algorithms" json:"algorithms"`
+	Version string `yaml:"version" json:"version"`
+	// MinBinaryVersion (v1.4): the oldest pqc binary that may consume
+	// this registry. It is a NEW top-level key on purpose: pre-v1.4
+	// binaries use a strict parser and refuse the whole feed loudly
+	// (unknown top-level key) instead of silently mis-scoring the
+	// Dec 30 schedule they do not understand.
+	MinBinaryVersion string           `yaml:"min_binary_version,omitempty" json:"min_binary_version,omitempty"`
+	Feed             *FeedManifest    `yaml:"feed,omitempty" json:"feed,omitempty"`
+	Algorithms       []AlgorithmEntry `yaml:"algorithms" json:"algorithms"`
 }
 
 // FeedManifest is the signed-feed manifest (v1.1 watch). It is the
@@ -255,6 +310,18 @@ type AlgorithmEntry struct {
 	Role             []string `yaml:"role,omitempty" json:"role,omitempty"`
 	DeprecatedAfter  string   `yaml:"deprecated_after,omitempty" json:"deprecated_after,omitempty"`
 	DisallowedAfter  string   `yaml:"disallowed_after,omitempty" json:"disallowed_after,omitempty"`
+	// Coverage / schedule provenance (v1.4): Coverage is "named" when
+	// the Dec 30, 2026 NIST documents name this algorithm, "category"
+	// when it is covered only by category wording (X25519 and
+	// secp256k1 are named nowhere in the primary documents), and ""
+	// when no schedule applies. ScheduleSource/ScheduleAnnounced are
+	// required provenance whenever schedule dates are set — the same
+	// rule as CA-distrust dates. These are NEW fields: pre-v1.4
+	// strict parsers refuse a 2.1.0 feed loudly rather than
+	// mis-score it.
+	Coverage          string `yaml:"coverage,omitempty" json:"coverage,omitempty"`
+	ScheduleSource    string `yaml:"schedule_source,omitempty" json:"schedule_source,omitempty"`
+	ScheduleAnnounced string `yaml:"schedule_announced,omitempty" json:"schedule_announced,omitempty"`
 	// CADistrustAfter is the date (YYYY-MM-DD) from which a browser
 	// root program rejects certificate chains whose CA keys use
 	// this algorithm (v1.2: Chrome's ECDSA P-256 CA distrust,
@@ -283,16 +350,30 @@ type AlgorithmEntry struct {
 	SizeNotes               string                 `yaml:"size_notes,omitempty" json:"size_notes,omitempty"`
 }
 
-// MoscaScore is the per-finding risk. Deadline is always 2030/2035;
-// never a predicted CRQC date.
+// MoscaScore is the per-finding risk. Deadline is the registry
+// schedule date that binds this finding (deprecated_after or
+// disallowed_after, YYYY-MM-DD) when the entry carries one, else the
+// legacy horizon label. It is never a predicted CRQC date.
 type MoscaScore struct {
-	FindingID     string `json:"finding_id"`
-	Risk          string `json:"risk"` // high | medium | low
-	DataLifetimeY int    `json:"data_lifetime_years"`
-	MigrationY    int    `json:"migration_years"`
-	Deadline      string `json:"deadline"`                // 2030 | 2035
-	ResidualRisk  string `json:"residual_risk,omitempty"` // e.g. "low exposure, high replacement uncertainty"
-	Reason        string `json:"reason"`
+	FindingID string `json:"finding_id"`
+	Risk      string `json:"risk"` // high | medium | low
+	// Urgency is "urgent" when the finding is already deprecated or
+	// disallowed under the registry schedule (sub-384 class since
+	// Dec 30, 2026) — Risk stays "high" for compatibility, Urgency
+	// carries the stronger signal. Empty otherwise.
+	Urgency         string `json:"urgency,omitempty"`
+	DataLifetimeY   int    `json:"data_lifetime_years"`
+	MigrationY      int    `json:"migration_years"`
+	Deadline        string `json:"deadline"` // YYYY-MM-DD schedule date, or legacy label
+	DeprecatedAfter string `json:"deprecated_after,omitempty"`
+	DisallowedAfter string `json:"disallowed_after,omitempty"`
+	// DaysToDisallowance is whole days from the scored-at date to
+	// DisallowedAfter (negative once past). Nil when the entry has
+	// no disallowance date.
+	DaysToDisallowance *int   `json:"days_to_disallowance,omitempty"`
+	Coverage           string `json:"coverage,omitempty"`      // named | category
+	ResidualRisk       string `json:"residual_risk,omitempty"` // e.g. "low exposure, high replacement uncertainty"
+	Reason             string `json:"reason"`
 }
 
 // AgilityScore is 0-100, deterministic, five printed components.
@@ -333,13 +414,20 @@ type Plan struct {
 
 // ScanResult is everything a scan produces, before reporting.
 type ScanResult struct {
-	Root            string        `json:"root"`
-	RegistryVersion string        `json:"registry_version"`
-	Findings        []Finding     `json:"findings"`
-	Probes          []ProbeResult `json:"probes"`
-	Mosca           []MoscaScore  `json:"mosca"`
-	Agility         AgilityScore  `json:"agility"`
-	Plan            Plan          `json:"plan"`
+	Root            string `json:"root"`
+	RegistryVersion string `json:"registry_version"`
+	// ScoredAt is the YYYY-MM-DD date the Mosca countdowns were
+	// computed as of. It anchors re-score/watch verification: a
+	// stored scan re-scored under its own registry reproduces its
+	// scores exactly on any later day, because the countdown is
+	// computed from ScoredAt, not the wall clock. Empty on
+	// pre-v1.4 scans (registry date is used as the anchor then).
+	ScoredAt string        `json:"scored_at,omitempty"`
+	Findings []Finding     `json:"findings"`
+	Probes   []ProbeResult `json:"probes"`
+	Mosca    []MoscaScore  `json:"mosca"`
+	Agility  AgilityScore  `json:"agility"`
+	Plan     Plan          `json:"plan"`
 	// SkippedFiles / SkippedDirs record what the scan did NOT look at
 	// (oversized/unreadable files, skipped directories). A scan that
 	// reports 0 findings with non-empty SkippedFiles is not a clean

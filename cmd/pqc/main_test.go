@@ -260,18 +260,18 @@ func TestScanSuccessorFamilyStatus(t *testing.T) {
 		if f.Status == "" {
 			t.Errorf("finding %s has empty Status", f.ID)
 		}
-		if f.Status == "quantum-vulnerable" {
+		if f.Status == "deprecated" {
 			vuln++
 			if f.Algorithm != "Ed25519" {
-				t.Errorf("quantum-vulnerable finding %s is %s, want Ed25519", f.ID, f.Algorithm)
+				t.Errorf("deprecated finding %s is %s, want Ed25519 (sub-384 deprecated Dec 30)", f.ID, f.Algorithm)
 			}
 		}
 	}
 	if vuln != 4 {
-		t.Errorf("quantum-vulnerable findings = %d, want 4", vuln)
+		t.Errorf("deprecated findings = %d, want 4", vuln)
 	}
-	if !strings.Contains(out, "4 quantum-vulnerable") {
-		t.Errorf("scan summary = %q, want it to report 4 quantum-vulnerable", out)
+	if !strings.Contains(out, "4 quantum-vulnerable/deprecated/disallowed") {
+		t.Errorf("scan summary = %q, want it to report 4 quantum-vulnerable/deprecated/disallowed", out)
 	}
 }
 
@@ -724,8 +724,8 @@ func TestScanRegistryMissingAlgorithm(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("scan with RSA-2048 missing from the registry exit = %d: %s", code, errOut)
 	}
-	if !strings.Contains(out, "(1 quantum-vulnerable)") {
-		t.Fatalf("scan summary should report 1 quantum-vulnerable finding: %q", out)
+	if !strings.Contains(out, "(1 quantum-vulnerable/deprecated/disallowed") {
+		t.Fatalf("scan summary should report 1 quantum-vulnerable/deprecated/disallowed findings: %q", out)
 	}
 	scanData, err := os.ReadFile(filepath.Join(outDir, "scan.json"))
 	if err != nil {
@@ -737,8 +737,8 @@ func TestScanRegistryMissingAlgorithm(t *testing.T) {
 	}
 	for _, f := range result.Findings {
 		if f.Algorithm == "RSA-2048" {
-			if f.Family != "classical" || f.Status != "quantum-vulnerable" {
-				t.Fatalf("RSA-2048 finding family/status = %q/%q, want classical/quantum-vulnerable", f.Family, f.Status)
+			if f.Family != "classical" || f.Status != "deprecated" {
+				t.Fatalf("RSA-2048 finding family/status = %q/%q, want classical/deprecated (fail-closed default when registry entry missing)", f.Family, f.Status)
 			}
 			return
 		}

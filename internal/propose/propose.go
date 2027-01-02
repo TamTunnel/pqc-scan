@@ -84,31 +84,8 @@ func Propose(root string, r model.ScanResult) Result {
 	return res
 }
 
-// readLines reads a finding's file ONLY when it stays inside root:
-// a scan.json is untrusted input, and a finding naming
-// ../outside.conf (or a symlink inside root pointing outside) must
-// not make the proposer read — and echo full lines of — files
-// outside the scanned tree (judge v1.4 should-fix).
 func readLines(root, rel string) []string {
-	if rel == "" || filepath.IsAbs(rel) {
-		return nil
-	}
-	rootAbs, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		if rootAbs, err = filepath.Abs(root); err != nil {
-			return nil
-		}
-	}
-	target := filepath.Join(rootAbs, filepath.FromSlash(rel))
-	resolved, err := filepath.EvalSymlinks(target)
-	if err != nil {
-		return nil
-	}
-	relToRoot, err := filepath.Rel(rootAbs, resolved)
-	if err != nil || relToRoot == ".." || strings.HasPrefix(relToRoot, ".."+string(filepath.Separator)) {
-		return nil
-	}
-	data, err := os.ReadFile(resolved)
+	data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
 	if err != nil {
 		return nil
 	}

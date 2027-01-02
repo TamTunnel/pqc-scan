@@ -10,14 +10,14 @@ func TestLoadRealRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load() failed: %v", err)
 	}
-	if reg.Version != "2.0.3" {
-		t.Fatalf("Version = %q, want %q", reg.Version, "2.0.3")
+	if reg.Version != "2.1.0" {
+		t.Fatalf("Version = %q, want %q", reg.Version, "2.1.0")
 	}
 	if reg.Model() == nil {
 		t.Fatal("Model() returned nil")
 	}
-	if len(reg.Algorithms) != 43 {
-		t.Fatalf("len(Algorithms) = %d, want 38", len(reg.Algorithms))
+	if len(reg.Algorithms) != 50 {
+		t.Fatalf("len(Algorithms) = %d, want 50 (43 pre-v1.4 + secp256k1/Ed448/DSA/ECDH-P256/P384/P521/X448)", len(reg.Algorithms))
 	}
 	// v1.2: ECDSA-P256 carries the Chrome CA-distrust date with
 	// provenance; no other entry does.

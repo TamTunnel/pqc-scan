@@ -43,15 +43,7 @@ func rescoreResult(stored model.ScanResult, reg *registry.Registry, oldReg *mode
 	// the registry moves.
 	findings := make([]model.Finding, len(stored.Findings))
 	copy(findings, stored.Findings)
-	for i := range findings {
-		if e, ok := reg.Lookup(findings[i].Algorithm); ok {
-			findings[i].Family = e.Family
-			findings[i].Status = e.Status
-		} else if fam, status, ok := defaultFamilyStatus(findings[i].Algorithm); ok {
-			findings[i].Family = fam
-			findings[i].Status = status
-		}
-	}
+	enrichFindings(findings, reg)
 	// Probes are reused as-is (no re-probe), but copied before
 	// re-stamping: the stored result must not mutate under the
 	// caller, and old/new re-scores in one watch run must not
@@ -64,7 +56,7 @@ func rescoreResult(stored model.ScanResult, reg *registry.Registry, oldReg *mode
 		probes = []model.ProbeResult{}
 	}
 	stampCADistrust(probes, reg, model.LegacyAnchorEvidence(stored.Probes, stored.RegistryVersion))
-	mosca := score.Mosca(findings, reg.Model(), lifetime, migration)
+	mosca := score.MoscaAt(findings, reg.Model(), lifetime, migration, scoredAtFor(stored, reg))
 	agility := score.Agility(findings, probes, reg.Model())
 	pl := plan.Build(findings, mosca, agility, reg.Model())
 

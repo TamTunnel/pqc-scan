@@ -660,13 +660,17 @@ func runWatch(args []string) int {
 			if watch.AlreadyAlerted(newState, a) {
 				continue
 			}
-			newState.AlertHistory = append(newState.AlertHistory, watch.AlertHistoryEntry{
+			entry := watch.AlertHistoryEntry{
 				Date:               feedDate,
 				RegistryVersion:    activeReg.Version,
 				AlertType:          a.Type,
 				AffectedAlgorithms: a.AffectedAlgorithms,
 				ScoreDelta:         delta,
-			})
+			}
+			if a.Type == watch.AlertScheduleChange {
+				entry.Detail = a.Detail // dedup distinguishes date moves
+			}
+			newState.AlertHistory = append(newState.AlertHistory, entry)
 		}
 	}
 	if feedState != nil {

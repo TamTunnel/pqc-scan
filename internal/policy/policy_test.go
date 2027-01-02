@@ -51,10 +51,10 @@ func TestLoadPolicyRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadPolicy: %v", err)
 	}
-	if len(p.Deny) != 10 {
+	if len(p.Deny) != 16 {
 		t.Fatalf("default policy has %d entries: %v", len(p.Deny), p.Deny)
 	}
-	for _, want := range []string{"RSA-*", "UNKNOWN-rsa", "UNKNOWN-ssh-key", "UNKNOWN-encrypted-key"} {
+	for _, want := range []string{"RSA-*", "DH", "ECDH", "DSA", "Ed448", "X448", "UNKNOWN-rsa", "UNKNOWN-ssh-key", "UNKNOWN-encrypted-key"} {
 		found := false
 		for _, d := range p.Deny {
 			if d == want {
