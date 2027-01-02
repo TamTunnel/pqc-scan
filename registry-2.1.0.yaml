@@ -1,0 +1,760 @@
+version: "2.1.0"
+min_binary_version: "1.4.0"
+feed:
+  version: "2.1.0"
+  date: "2027-01-01"
+  previous_version: "2.0.3"
+  previous_hash: "8954dd628222df771802ea57cf11fc6ed2b899e91b786db70f4e41f8f4b6246e"
+algorithms:
+  - id: RSA-512
+    family: classical
+    assumption: factoring
+    standard: FIPS 186-5
+    status: disallowed
+    confidence: high
+    confidence_source: "NIST Dec 30 2026 accelerated transition schedule (csrc.nist.gov/projects/crypto-transitions/timelines) + five-agency joint statement 2026-12-30; supersedes IR 8547 2030/2035"
+    confidence_date: "2026-12-30"
+    role: [signature, key-establishment]
+    deprecated_after: "2026-12-30"
+    disallowed_after: "2026-12-30"
+    coverage: named
+    schedule_source: "SP 800-131A minimum 2048-bit RSA; Dec 30 2026 schedule acceptable-through-2028 class is RSA >=2048 only"
+    schedule_announced: "2026-12-30"
+    replacement_candidates:
+      - {id: X25519MLKEM768, family: hybrid, note: "hybrid — secure if either half holds"}
+      - {id: ML-KEM-768, family: structured-lattice, note: "FIPS 203 default"}
+    swap_cost: config
+  - id: RSA-1024
+    family: classical
+    assumption: factoring
+    standard: FIPS 186-5
+    status: disallowed
+    confidence: high
+    confidence_source: "NIST Dec 30 2026 accelerated transition schedule (csrc.nist.gov/projects/crypto-transitions/timelines) + five-agency joint statement 2026-12-30; supersedes IR 8547 2030/2035"
+    confidence_date: "2026-12-30"
+    role: [signature, key-establishment]
+    deprecated_after: "2026-12-30"
+    disallowed_after: "2026-12-30"
+    coverage: named
+    schedule_source: "SP 800-131A minimum 2048-bit RSA; Dec 30 2026 schedule acceptable-through-2028 class is RSA >=2048 only"
+    schedule_announced: "2026-12-30"
+    replacement_candidates:
+      - {id: X25519MLKEM768, family: hybrid, note: "hybrid — secure if either half holds"}
+      - {id: ML-KEM-768, family: structured-lattice, note: "FIPS 203 default"}
+    swap_cost: config
+  - id: RSA-2048
+    family: classical
+    assumption: factoring
+    standard: FIPS 186-5
+    status: quantum-vulnerable
+    confidence: high
+    confidence_source: "NIST Dec 30 2026 accelerated transition schedule (csrc.nist.gov/projects/crypto-transitions/timelines) + five-agency joint statement 2026-12-30; supersedes IR 8547 2030/2035"
+    confidence_date: "2026-12-30"
+    role: [signature, key-establishment]
+    deprecated_after: "2028-12-31"
+    disallowed_after: "2032-12-31"
+    coverage: named
+    schedule_source: "NIST Dec 30 2026 accelerated transition schedule (csrc.nist.gov/projects/crypto-transitions/timelines) + five-agency joint statement 2026-12-30; supersedes IR 8547 2030/2035"
+    schedule_announced: "2026-12-30"
+    replacement_candidates:
+      - {id: X25519MLKEM768, family: hybrid, note: "hybrid — secure if either half holds"}
+      - {id: ML-KEM-768, family: structured-lattice, note: "FIPS 203 default"}
+    swap_cost: config
+  - id: RSA-3072
+    family: classical
+    assumption: factoring
+    standard: FIPS 186-5
+    status: quantum-vulnerable
+    confidence: high
+    confidence_source: "NIST Dec 30 2026 accelerated transition schedule (csrc.nist.gov/projects/crypto-transitions/timelines) + five-agency joint statement 2026-12-30; supersedes IR 8547 2030/2035"
+    confidence_date: "2026-12-30"
+    role: [signature, key-establishment]
+    deprecated_after: "2028-12-31"
+    disallowed_after: "2032-12-31"
+    coverage: named
+    schedule_source: "NIST Dec 30 2026 accelerated transition schedule (csrc.nist.gov/projects/crypto-transitions/timelines) + five-agency joint statement 2026-12-30; supersedes IR 8547 2030/2035"
+    schedule_announced: "2026-12-30"
+    replacement_candidates:
+      - {id: X25519MLKEM768, family: hybrid, note: "hybrid — secure if either half holds"}
+      - {id: ML-KEM-768, family: structured-lattice, note: "FIPS 203 default"}
+    swap_cost: config
+  - id: RSA-4096
+    family: classical
+    assumption: factoring
+    standard: FIPS 186-5
+    status: quantum-vulnerable
+    confidence: high
+    confidence_source: "NIST Dec 30 2026 accelerated transition schedule (csrc.nist.gov/projects/crypto-transitions/timelines) + five-agency joint statement 2026-12-30; supersedes IR 8547 2030/2035"
+    confidence_date: "2026-12-30"
+    role: [signature, key-establishment]
+    deprecated_after: "2028-12-31"
+    disallowed_after: "2032-12-31"
+    coverage: named
+    schedule_source: "NIST Dec 30 2026 accelerated transition schedule (csrc.nist.gov/projects/crypto-transitions/timelines) + five-agency joint statement 2026-12-30; supersedes IR 8547 2030/2035"
+    schedule_announced: "2026-12-30"
+    replacement_candidates:
+      - {id: X25519MLKEM768, family: hybrid, note: "hybrid — secure if either half holds"}
+      - {id: ML-KEM-768, family: structured-lattice, note: "FIPS 203 default"}
+    swap_cost: config
+  - id: RSA-8192
+    family: classical
+    assumption: factoring
+    standard: FIPS 186-5
+    status: quantum-vulnerable
+    confidence: high
+    confidence_source: "NIST Dec 30 2026 accelerated transition schedule (csrc.nist.gov/projects/crypto-transitions/timelines) + five-agency joint statement 2026-12-30; supersedes IR 8547 2030/2035"
+    confidence_date: "2026-12-30"
+    role: [signature, key-establishment]
+    deprecated_after: "2028-12-31"
+    disallowed_after: "2032-12-31"
+    coverage: named
+    schedule_source: "NIST Dec 30 2026 accelerated transition schedule (csrc.nist.gov/projects/crypto-transitions/timelines) + five-agency joint statement 2026-12-30; supersedes IR 8547 2030/2035"
+    schedule_announced: "2026-12-30"
+    replacement_candidates:
+      - {id: X25519MLKEM768, family: hybrid, note: "hybrid — secure if either half holds"}
+      - {id: ML-KEM-768, family: structured-lattice, note: "FIPS 203 default"}
+    swap_cost: config
+  - id: ECDSA-P256
+    family: classical
+    assumption: elliptic-curve discrete log
+    standard: FIPS 186-5
+    status: deprecated
+    confidence: high
+    confidence_source: "NIST Dec 30 2026 accelerated transition schedule (csrc.nist.gov/projects/crypto-transitions/timelines) + five-agency joint statement 2026-12-30; supersedes IR 8547 2030/2035"
+    confidence_date: "2026-12-30"
+    role: [signature]
+    deprecated_after: "2026-12-30"
+    disallowed_after: "2027-12-31"
+    coverage: named
+    schedule_source: "NIST Dec 30 2026 accelerated transition schedule (csrc.nist.gov/projects/crypto-transitions/timelines) + five-agency joint statement 2026-12-30; supersedes IR 8547 2030/2035"
+    schedule_announced: "2026-12-30"
+    ca_distrust_after: "2027-03-15"
+    ca_distrust_source: "Chrome Root Program announcement 2026-12-03"
+    ca_distrust_announced: "2026-12-03"
+    ca_root_distrust_after: "2027-02-23"
+    ca_root_distrust_source: "Microsoft Trusted Root Program announcement 2026-12-04"
+    ca_root_distrust_announced: "2026-12-04"
+    replacement_candidates:
+      - {id: ML-DSA-65, family: structured-lattice, note: "FIPS 204, composite/dual preferred"}
+      - {id: SLH-DSA, family: hash-based, note: "FIPS 205 backup, large signatures"}
+    swap_cost: config
+  - id: ECDSA-P384
+    family: classical
+    assumption: elliptic-curve discrete log
+    standard: FIPS 186-5
+    status: quantum-vulnerable
+    confidence: high
+    confidence_source: "NIST Dec 30 2026 accelerated transition schedule (csrc.nist.gov/projects/crypto-transitions/timelines) + five-agency joint statement 2026-12-30; supersedes IR 8547 2030/2035"
+    confidence_date: "2026-12-30"
+    role: [signature]
+    deprecated_after: "2028-12-31"
+    disallowed_after: "2032-12-31"
+    coverage: named
+    schedule_source: "NIST Dec 30 2026 accelerated transition schedule (csrc.nist.gov/projects/crypto-transitions/timelines) + five-agency joint statement 2026-12-30; supersedes IR 8547 2030/2035"
+    schedule_announced: "2026-12-30"
+    replacement_candidates:
+      - {id: ML-DSA-87, family: structured-lattice, note: "FIPS 204 CNSA 2.0 level"}
+      - {id: SLH-DSA, family: hash-based, note: "FIPS 205 backup"}
+    swap_cost: config
+  - id: ECDSA-P521
+    family: classical
+    assumption: elliptic-curve discrete log
+    standard: FIPS 186-5
+    status: quantum-vulnerable
+    confidence: high
+    confidence_source: "NIST Dec 30 2026 accelerated transition schedule (csrc.nist.gov/projects/crypto-transitions/timelines) + five-agency joint statement 2026-12-30; supersedes IR 8547 2030/2035"
+    confidence_date: "2026-12-30"
+    role: [signature]
+    deprecated_after: "2028-12-31"
+    disallowed_after: "2032-12-31"
+    coverage: named
+    schedule_source: "NIST Dec 30 2026 accelerated transition schedule (csrc.nist.gov/projects/crypto-transitions/timelines) + five-agency joint statement 2026-12-30; supersedes IR 8547 2030/2035"
+    schedule_announced: "2026-12-30"
+    replacement_candidates:
+      - {id: ML-DSA-87, family: structured-lattice, note: "FIPS 204 CNSA 2.0 level"}
+    swap_cost: config
+  - id: Ed25519
+    family: classical
+    assumption: elliptic-curve discrete log
+    standard: FIPS 186-5
+    status: deprecated
+    confidence: high
+    confidence_source: "NIST Dec 30 2026 accelerated transition schedule (csrc.nist.gov/projects/crypto-transitions/timelines) + five-agency joint statement 2026-12-30; supersedes IR 8547 2030/2035"
+    confidence_date: "2026-12-30"
+    role: [signature]
+    deprecated_after: "2026-12-30"
+    disallowed_after: "2027-12-31"
+    coverage: named
+    schedule_source: "NIST Dec 30 2026 accelerated transition schedule (csrc.nist.gov/projects/crypto-transitions/timelines) + five-agency joint statement 2026-12-30; supersedes IR 8547 2030/2035"
+    schedule_announced: "2026-12-30"
+    replacement_candidates:
+      - {id: ML-DSA-65, family: structured-lattice, note: "FIPS 204, composite/dual preferred"}
+    swap_cost: config
+  - id: ECDSA-secp256k1
+    family: classical
+    assumption: elliptic-curve discrete log
+    standard: SEC 2 / ANSI X9.62
+    status: deprecated
+    confidence: high
+    confidence_source: "NIST Dec 30 2026 accelerated transition schedule (csrc.nist.gov/projects/crypto-transitions/timelines) + five-agency joint statement 2026-12-30; supersedes IR 8547 2030/2035"
+    confidence_date: "2026-12-30"
+    role: [signature]
+    deprecated_after: "2026-12-30"
+    disallowed_after: "2027-12-31"
+    coverage: category
+    schedule_source: "NIST Dec 30 2026 accelerated transition schedule (csrc.nist.gov/projects/crypto-transitions/timelines) + five-agency joint statement 2026-12-30; supersedes IR 8547 2030/2035"
+    schedule_announced: "2026-12-30"
+    replacement_candidates:
+      - {id: ML-DSA-65, family: structured-lattice, note: "FIPS 204, composite/dual preferred"}
+      - {id: SLH-DSA, family: hash-based, note: "FIPS 205 backup, large signatures"}
+    swap_cost: config
+    size_notes: "256-bit curve; distinct from ECDSA-P256 (secp256r1) — never label as P-256"
+  - id: Ed448
+    family: classical
+    assumption: elliptic-curve discrete log
+    standard: FIPS 186-5 / RFC 8032
+    status: quantum-vulnerable
+    confidence: high
+    confidence_source: "NIST Dec 30 2026 accelerated transition schedule (csrc.nist.gov/projects/crypto-transitions/timelines) + five-agency joint statement 2026-12-30; supersedes IR 8547 2030/2035"
+    confidence_date: "2026-12-30"
+    role: [signature]
+    deprecated_after: "2028-12-31"
+    disallowed_after: "2032-12-31"
+    coverage: named
+    schedule_source: "NIST Dec 30 2026 accelerated transition schedule (csrc.nist.gov/projects/crypto-transitions/timelines) + five-agency joint statement 2026-12-30; supersedes IR 8547 2030/2035"
+    schedule_announced: "2026-12-30"
+    replacement_candidates:
+      - {id: ML-DSA-87, family: structured-lattice, note: "FIPS 204 CNSA 2.0 level"}
+      - {id: SLH-DSA, family: hash-based, note: "FIPS 205 backup"}
+    swap_cost: config
+  - id: DSA
+    family: classical
+    assumption: discrete logarithm
+    standard: FIPS 186-4 (withdrawn)
+    status: disallowed
+    confidence: high
+    confidence_source: "NIST Dec 30 2026 accelerated transition schedule (csrc.nist.gov/projects/crypto-transitions/timelines) + five-agency joint statement 2026-12-30; supersedes IR 8547 2030/2035"
+    confidence_date: "2026-12-30"
+    role: [signature]
+    deprecated_after: "2026-12-30"
+    disallowed_after: "2026-12-30"
+    coverage: named
+    schedule_source: "DSA signing disallowed now (FIPS 186-4 withdrawn); NIST Dec 30 2026 accelerated transition schedule (csrc.nist.gov/projects/crypto-transitions/timelines) + five-agency joint statement 2026-12-30; supersedes IR 8547 2030/2035"
+    schedule_announced: "2026-12-30"
+    replacement_candidates:
+      - {id: ML-DSA-65, family: structured-lattice, note: "FIPS 204, composite/dual preferred"}
+      - {id: SLH-DSA, family: hash-based, note: "FIPS 205 backup, large signatures"}
+    swap_cost: config
+  - id: DH
+    family: classical
+    assumption: discrete log
+    standard: SP 800-56A
+    status: deprecated
+    confidence: high
+    confidence_source: "NIST Dec 30 2026 accelerated transition schedule (csrc.nist.gov/projects/crypto-transitions/timelines) + five-agency joint statement 2026-12-30; supersedes IR 8547 2030/2035"
+    confidence_date: "2026-12-30"
+    role: [key-establishment]
+    deprecated_after: "2026-12-30"
+    disallowed_after: "2027-12-31"
+    coverage: category
+    schedule_source: "NIST Dec 30 2026 accelerated transition schedule (csrc.nist.gov/projects/crypto-transitions/timelines) + five-agency joint statement 2026-12-30; supersedes IR 8547 2030/2035; FIPS 186-parameter FFDH disallowed now for new key establishment, safe-prime groups >=2048 acceptable through 2028 — bare DH group unknown, fail-closed"
+    schedule_announced: "2026-12-30"
+    replacement_candidates:
+      - {id: X25519MLKEM768, family: hybrid, note: "hybrid — secure if either half holds"}
+    swap_cost: config
+  - id: ECDH
+    family: classical
+    assumption: elliptic-curve discrete log
+    standard: SP 800-56A
+    status: deprecated
+    confidence: high
+    confidence_source: "NIST Dec 30 2026 accelerated transition schedule (csrc.nist.gov/projects/crypto-transitions/timelines) + five-agency joint statement 2026-12-30; supersedes IR 8547 2030/2035"
+    confidence_date: "2026-12-30"
+    role: [key-establishment]
+    deprecated_after: "2026-12-30"
+    disallowed_after: "2027-12-31"
+    coverage: category
+    schedule_source: "NIST Dec 30 2026 accelerated transition schedule (csrc.nist.gov/projects/crypto-transitions/timelines) + five-agency joint statement 2026-12-30; supersedes IR 8547 2030/2035"
+    schedule_announced: "2026-12-30"
+    replacement_candidates:
+      - {id: X25519MLKEM768, family: hybrid, note: "hybrid — secure if either half holds"}
+    swap_cost: config
+  - id: X25519
+    family: classical
+    assumption: elliptic-curve discrete log
+    standard: RFC 7748
+    status: deprecated
+    confidence: high
+    confidence_source: "NIST Dec 30 2026 accelerated transition schedule (csrc.nist.gov/projects/crypto-transitions/timelines) + five-agency joint statement 2026-12-30; supersedes IR 8547 2030/2035"
+    confidence_date: "2026-12-30"
+    role: [key-establishment]
+    deprecated_after: "2026-12-30"
+    disallowed_after: "2027-12-31"
+    coverage: category
+    schedule_source: "NIST Dec 30 2026 accelerated transition schedule (csrc.nist.gov/projects/crypto-transitions/timelines) + five-agency joint statement 2026-12-30; supersedes IR 8547 2030/2035"
+    schedule_announced: "2026-12-30"
+    replacement_candidates:
+      - {id: X25519MLKEM768, family: hybrid, note: "hybrid — secure if either half holds"}
+    swap_cost: config
+  - id: ECDH-P256
+    family: classical
+    assumption: elliptic-curve discrete log
+    standard: SP 800-56A
+    status: deprecated
+    confidence: high
+    confidence_source: "NIST Dec 30 2026 accelerated transition schedule (csrc.nist.gov/projects/crypto-transitions/timelines) + five-agency joint statement 2026-12-30; supersedes IR 8547 2030/2035"
+    confidence_date: "2026-12-30"
+    role: [key-establishment]
+    deprecated_after: "2026-12-30"
+    disallowed_after: "2027-12-31"
+    coverage: named
+    schedule_source: "NIST Dec 30 2026 accelerated transition schedule (csrc.nist.gov/projects/crypto-transitions/timelines) + five-agency joint statement 2026-12-30; supersedes IR 8547 2030/2035"
+    schedule_announced: "2026-12-30"
+    replacement_candidates:
+      - {id: X25519MLKEM768, family: hybrid, note: "hybrid — secure if either half holds; classical component legitimate inside approved hybrid"}
+    swap_cost: config
+  - id: ECDH-P384
+    family: classical
+    assumption: elliptic-curve discrete log
+    standard: SP 800-56A
+    status: quantum-vulnerable
+    confidence: high
+    confidence_source: "NIST Dec 30 2026 accelerated transition schedule (csrc.nist.gov/projects/crypto-transitions/timelines) + five-agency joint statement 2026-12-30; supersedes IR 8547 2030/2035"
+    confidence_date: "2026-12-30"
+    role: [key-establishment]
+    deprecated_after: "2028-12-31"
+    disallowed_after: "2032-12-31"
+    coverage: named
+    schedule_source: "NIST Dec 30 2026 accelerated transition schedule (csrc.nist.gov/projects/crypto-transitions/timelines) + five-agency joint statement 2026-12-30; supersedes IR 8547 2030/2035"
+    schedule_announced: "2026-12-30"
+    replacement_candidates:
+      - {id: X25519MLKEM768, family: hybrid, note: "hybrid — secure if either half holds; classical component legitimate inside approved hybrid"}
+    swap_cost: config
+  - id: ECDH-P521
+    family: classical
+    assumption: elliptic-curve discrete log
+    standard: SP 800-56A
+    status: quantum-vulnerable
+    confidence: high
+    confidence_source: "NIST Dec 30 2026 accelerated transition schedule (csrc.nist.gov/projects/crypto-transitions/timelines) + five-agency joint statement 2026-12-30; supersedes IR 8547 2030/2035"
+    confidence_date: "2026-12-30"
+    role: [key-establishment]
+    deprecated_after: "2028-12-31"
+    disallowed_after: "2032-12-31"
+    coverage: named
+    schedule_source: "NIST Dec 30 2026 accelerated transition schedule (csrc.nist.gov/projects/crypto-transitions/timelines) + five-agency joint statement 2026-12-30; supersedes IR 8547 2030/2035"
+    schedule_announced: "2026-12-30"
+    replacement_candidates:
+      - {id: X25519MLKEM768, family: hybrid, note: "hybrid — secure if either half holds; classical component legitimate inside approved hybrid"}
+    swap_cost: config
+  - id: X448
+    family: classical
+    assumption: elliptic-curve discrete log
+    standard: RFC 7748
+    status: quantum-vulnerable
+    confidence: high
+    confidence_source: "NIST Dec 30 2026 accelerated transition schedule (csrc.nist.gov/projects/crypto-transitions/timelines) + five-agency joint statement 2026-12-30; supersedes IR 8547 2030/2035"
+    confidence_date: "2026-12-30"
+    role: [key-establishment]
+    deprecated_after: "2028-12-31"
+    disallowed_after: "2032-12-31"
+    coverage: category
+    schedule_source: "NIST Dec 30 2026 accelerated transition schedule (csrc.nist.gov/projects/crypto-transitions/timelines) + five-agency joint statement 2026-12-30; supersedes IR 8547 2030/2035"
+    schedule_announced: "2026-12-30"
+    replacement_candidates:
+      - {id: X25519MLKEM768, family: hybrid, note: "hybrid — secure if either half holds; classical component legitimate inside approved hybrid"}
+    swap_cost: config
+  - id: X25519MLKEM768
+    family: hybrid
+    assumption: Module-LWE + elliptic-curve discrete log
+    standard: FIPS 203 / RFC 10024
+    status: approved
+    confidence: high
+    confidence_source: "NIST FIPS 203; CIRG initial assessment 2026-11-30"
+    confidence_date: "2026-11-30"
+    role: [key-establishment]
+    replacement_candidates:
+      - {id: ML-KEM-1024, family: structured-lattice, note: "higher rank, same family — not diversification"}
+      - {id: HQC-256, family: code-based, note: "backup KEM, FIPS 207 pending — diversification"}
+    swap_cost: config
+    size_notes: "ek 1184 / ct 1088"
+  - id: ML-KEM-512
+    family: structured-lattice
+    assumption: Module-LWE
+    standard: FIPS 203
+    status: approved
+    confidence: high
+    confidence_source: "CIRG initial assessment 2026-11-30; Anthropic 2026-11-30"
+    confidence_date: "2026-11-30"
+    role: [key-establishment]
+    replacement_candidates:
+      - {id: ML-KEM-768, family: structured-lattice, note: "higher level, same family"}
+      - {id: HQC-128, family: code-based, note: "backup KEM, FIPS 207 pending"}
+    swap_cost: config
+  - id: ML-KEM-768
+    family: structured-lattice
+    assumption: Module-LWE
+    standard: FIPS 203
+    status: approved
+    confidence: high
+    confidence_source: "CIRG initial assessment 2026-11-30; Anthropic 2026-11-30"
+    confidence_date: "2026-11-30"
+    role: [key-establishment]
+    replacement_candidates:
+      - {id: ML-KEM-1024, family: structured-lattice, note: "higher rank, same family — not diversification"}
+      - {id: HQC-256, family: code-based, note: "backup KEM, FIPS 207 pending — diversification, not yet standard"}
+      - {id: X25519MLKEM768, family: hybrid, note: "hybrid — secure if either half holds"}
+    swap_cost: config
+    size_notes: "ek 1184 / ct 1088"
+  - id: ML-KEM-1024
+    family: structured-lattice
+    assumption: Module-LWE
+    standard: FIPS 203
+    status: approved
+    confidence: high
+    confidence_source: "CIRG initial assessment 2026-11-30; CNSA 2.0"
+    confidence_date: "2026-11-30"
+    role: [key-establishment]
+    replacement_candidates:
+      - {id: HQC-256, family: code-based, note: "backup KEM, FIPS 207 pending — diversification"}
+    swap_cost: config
+    size_notes: "ek 1568 / ct 1568"
+  - id: ML-DSA-44
+    family: structured-lattice
+    assumption: Module-LWE / Module-SIS
+    standard: FIPS 204
+    status: approved
+    confidence: high
+    confidence_source: "CIRG initial assessment 2026-11-30; Anthropic 2026-11-30"
+    confidence_date: "2026-11-30"
+    role: [signature]
+    replacement_candidates:
+      - {id: ML-DSA-65, family: structured-lattice, note: "higher level, same family"}
+      - {id: SLH-DSA, family: hash-based, note: "FIPS 205 backup, large signatures"}
+    swap_cost: config
+    size_notes: "pk 1312 / sig 2420"
+  - id: ML-DSA-65
+    family: structured-lattice
+    assumption: Module-LWE / Module-SIS
+    standard: FIPS 204
+    status: approved
+    confidence: high
+    confidence_source: "CIRG initial assessment 2026-11-30; Anthropic 2026-11-30"
+    confidence_date: "2026-11-30"
+    role: [signature]
+    replacement_candidates:
+      - {id: ML-DSA-87, family: structured-lattice, note: "higher level, same family"}
+      - {id: SLH-DSA, family: hash-based, note: "FIPS 205 backup"}
+    swap_cost: config
+    size_notes: "pk 1952 / sig 3309"
+  - id: ML-DSA-87
+    family: structured-lattice
+    assumption: Module-LWE / Module-SIS
+    standard: FIPS 204
+    status: approved
+    confidence: high
+    confidence_source: "CIRG initial assessment 2026-11-30; CNSA 2.0"
+    confidence_date: "2026-11-30"
+    role: [signature]
+    replacement_candidates:
+      - {id: SLH-DSA, family: hash-based, note: "FIPS 205 backup — diversification"}
+    swap_cost: config
+    size_notes: "pk 2592 / sig 4627"
+  - id: SLH-DSA
+    family: hash-based
+    assumption: hash function security
+    standard: FIPS 205
+    status: approved
+    confidence: high
+    confidence_source: "NIST FIPS 205"
+    confidence_date: "2024-08-13"
+    role: [signature]
+    replacement_candidates:
+      - {id: ML-DSA-65, family: structured-lattice, note: "smaller signatures, different family"}
+    swap_cost: config
+    size_notes: "sig 7856-49856; do not recommend for TLS in v1"
+  - id: HQC-128
+    family: code-based
+    assumption: quasi-cyclic codes
+    standard: FIPS 207 (pending)
+    status: watch
+    confidence: medium
+    confidence_source: "NIST selected 2025-03-11; draft pending"
+    confidence_date: "2025-03-11"
+    role: [key-establishment]
+    replacement_candidates:
+      - {id: ML-KEM-768, family: structured-lattice, note: "current standard"}
+    swap_cost: config
+  - id: HQC-192
+    family: code-based
+    assumption: quasi-cyclic codes
+    standard: FIPS 207 (pending)
+    status: watch
+    confidence: medium
+    confidence_source: "NIST selected 2025-03-11; draft pending"
+    confidence_date: "2025-03-11"
+    role: [key-establishment]
+    replacement_candidates:
+      - {id: ML-KEM-768, family: structured-lattice, note: "current standard"}
+    swap_cost: config
+  - id: HQC-256
+    family: code-based
+    assumption: quasi-cyclic codes
+    standard: FIPS 207 (pending)
+    status: watch
+    confidence: medium
+    confidence_source: "NIST selected 2025-03-11; draft pending"
+    confidence_date: "2025-03-11"
+    role: [key-establishment]
+    replacement_candidates:
+      - {id: ML-KEM-1024, family: structured-lattice, note: "current standard, CNSA level"}
+    swap_cost: config
+  - id: SHA-256
+    family: hash
+    assumption: hash function security
+    standard: FIPS 180-4
+    status: sound
+    confidence: high
+    confidence_source: "NIST"
+    confidence_date: "2024-08-13"
+    role: [hash]
+    swap_cost: config
+  - id: SHA-384
+    family: hash
+    assumption: hash function security
+    standard: FIPS 180-4
+    status: sound
+    confidence: high
+    confidence_source: "NIST"
+    confidence_date: "2024-08-13"
+    role: [hash]
+    swap_cost: config
+  - id: SHA-512
+    family: hash
+    assumption: hash function security
+    standard: FIPS 180-4
+    status: sound
+    confidence: high
+    confidence_source: "NIST"
+    confidence_date: "2024-08-13"
+    role: [hash]
+    swap_cost: config
+  - id: SHA-1
+    family: hash
+    assumption: hash function security
+    standard: FIPS 180-4
+    status: weak
+    confidence: high
+    confidence_source: "NIST"
+    confidence_date: "2024-08-13"
+    role: [hash]
+    replacement_candidates:
+      - {id: SHA-256, family: hash, note: "current standard"}
+    swap_cost: config
+  - id: MD5
+    family: hash
+    assumption: hash function security
+    standard: FIPS 180-4
+    status: broken
+    confidence: high
+    confidence_source: "NIST"
+    confidence_date: "2024-08-13"
+    role: [hash]
+    replacement_candidates:
+      - {id: SHA-256, family: hash, note: "current standard"}
+    swap_cost: config
+  - id: DES
+    family: symmetric
+    assumption: block cipher
+    standard: withdrawn
+    status: broken
+    confidence: high
+    confidence_source: "NIST"
+    confidence_date: "2024-08-13"
+    role: [symmetric]
+    replacement_candidates:
+      - {id: AES-256-GCM, family: symmetric, note: "current standard"}
+    swap_cost: code
+  - id: 3DES
+    family: symmetric
+    assumption: block cipher
+    standard: withdrawn
+    status: weak
+    confidence: high
+    confidence_source: "NIST"
+    confidence_date: "2024-08-13"
+    role: [symmetric]
+    replacement_candidates:
+      - {id: AES-256-GCM, family: symmetric, note: "current standard"}
+    swap_cost: code
+  - id: AES-128-GCM
+    family: symmetric
+    assumption: block cipher
+    standard: FIPS 197
+    status: sound
+    confidence: high
+    confidence_source: "NIST"
+    confidence_date: "2024-08-13"
+    role: [symmetric]
+    swap_cost: config
+  - id: AES-256-GCM
+    family: symmetric
+    assumption: block cipher
+    standard: FIPS 197
+    status: sound
+    confidence: high
+    confidence_source: "NIST"
+    confidence_date: "2024-08-13"
+    role: [symmetric]
+    swap_cost: config
+  - id: bcrypt
+    family: password-hash
+    assumption: Blowfish-based password hashing
+    standard: none
+    status: sound
+    confidence: high
+    confidence_source: "OWASP password storage guidance"
+    confidence_date: "2024-08-13"
+    role: [password-hash]
+    swap_cost: code
+  - id: HMAC-SHA1
+    family: hash
+    assumption: hash function security
+    standard: FIPS 198-1
+    status: weak
+    confidence: high
+    confidence_source: "NIST"
+    confidence_date: "2024-08-13"
+    role: [signature]
+    replacement_candidates:
+      - {id: HMAC-SHA256, family: hash, note: "current standard"}
+    swap_cost: config
+  - id: HMAC-SHA256
+    family: hash
+    assumption: hash function security
+    standard: FIPS 198-1
+    status: sound
+    confidence: high
+    confidence_source: "NIST"
+    confidence_date: "2024-08-13"
+    role: [signature]
+    swap_cost: config
+  - id: CSPRNG
+    family: random
+    assumption: cryptographic randomness
+    standard: SP 800-90A
+    status: sound
+    confidence: high
+    confidence_source: "NIST SP 800-90A"
+    confidence_date: "2024-08-13"
+    role: [random]
+    swap_cost: code
+  - id: PRNG-WEAK
+    family: random
+    assumption: non-cryptographic PRNG
+    standard: none
+    status: weak
+    confidence: high
+    confidence_source: "OWASP insecure randomness guidance"
+    confidence_date: "2024-08-13"
+    role: [random]
+    replacement_candidates:
+      - {id: CSPRNG, family: random, note: "use crypto/rand, secrets, or randomBytes"}
+    swap_cost: code
+
+  # UNKNOWN-* entries (added 2026-12-03, fix round 2, judge M4/M3):
+  # the scanner emits these when it knows the family but not the exact
+  # algorithm/size — an RSA key of unrecognised size, an OpenSSH key
+  # it could not parse, an encrypted key it cannot open. They are
+  # fail-closed entries: family classical, status quantum-vulnerable,
+  # so Mosca, the agility cap and the "quantum-vulnerable" count treat
+  # an unidentified key as vulnerable until it is identified. The
+  # replacement candidates are the same hybrid-first list as RSA-2048.
+  - id: UNKNOWN-rsa
+    family: classical
+    assumption: factoring
+    standard: FIPS 186-5
+    status: deprecated
+    confidence: high
+    confidence_source: "NIST Dec 30 2026 accelerated transition schedule (csrc.nist.gov/projects/crypto-transitions/timelines) + five-agency joint statement 2026-12-30; supersedes IR 8547 2030/2035"
+    confidence_date: "2026-12-30"
+    role: [signature, key-establishment]
+    deprecated_after: "2026-12-30"
+    disallowed_after: "2027-12-31"
+    coverage: category
+    schedule_source: "fail-closed: unknown RSA size treated as urgent until identified; NIST Dec 30 2026 accelerated transition schedule (csrc.nist.gov/projects/crypto-transitions/timelines) + five-agency joint statement 2026-12-30; supersedes IR 8547 2030/2035"
+    schedule_announced: "2026-12-30"
+    replacement_candidates:
+      - {id: X25519MLKEM768, family: hybrid, note: "hybrid — secure if either half holds"}
+      - {id: ML-KEM-768, family: structured-lattice, note: "FIPS 203 default"}
+    swap_cost: config
+  - id: UNKNOWN-dsa
+    family: classical
+    assumption: discrete logarithm
+    standard: FIPS 186-5
+    status: disallowed
+    confidence: high
+    confidence_source: "NIST Dec 30 2026 accelerated transition schedule (csrc.nist.gov/projects/crypto-transitions/timelines) + five-agency joint statement 2026-12-30; supersedes IR 8547 2030/2035"
+    confidence_date: "2026-12-30"
+    role: [signature]
+    deprecated_after: "2026-12-30"
+    disallowed_after: "2026-12-30"
+    coverage: named
+    schedule_source: "DSA signing disallowed now (FIPS 186-4 withdrawn); NIST Dec 30 2026 accelerated transition schedule (csrc.nist.gov/projects/crypto-transitions/timelines) + five-agency joint statement 2026-12-30; supersedes IR 8547 2030/2035"
+    schedule_announced: "2026-12-30"
+    replacement_candidates:
+      - {id: ML-DSA-65, family: structured-lattice, note: "FIPS 204 default"}
+    swap_cost: config
+  - id: UNKNOWN-ecdsa
+    family: classical
+    assumption: elliptic-curve discrete logarithm
+    standard: FIPS 186-5
+    status: deprecated
+    confidence: high
+    confidence_source: "NIST Dec 30 2026 accelerated transition schedule (csrc.nist.gov/projects/crypto-transitions/timelines) + five-agency joint statement 2026-12-30; supersedes IR 8547 2030/2035"
+    confidence_date: "2026-12-30"
+    role: [signature]
+    deprecated_after: "2026-12-30"
+    disallowed_after: "2027-12-31"
+    coverage: category
+    schedule_source: "fail-closed: unknown ECDSA curve treated as sub-384 class until identified; NIST Dec 30 2026 accelerated transition schedule (csrc.nist.gov/projects/crypto-transitions/timelines) + five-agency joint statement 2026-12-30; supersedes IR 8547 2030/2035"
+    schedule_announced: "2026-12-30"
+    replacement_candidates:
+      - {id: ML-DSA-65, family: structured-lattice, note: "FIPS 204 default"}
+    swap_cost: config
+  - id: UNKNOWN-ssh-key
+    family: classical
+    assumption: unknown key type
+    standard: none
+    status: deprecated
+    confidence: medium
+    confidence_source: "NIST Dec 30 2026 accelerated transition schedule (csrc.nist.gov/projects/crypto-transitions/timelines) + five-agency joint statement 2026-12-30; supersedes IR 8547 2030/2035"
+    confidence_date: "2026-12-30"
+    role: [signature, key-establishment]
+    deprecated_after: "2026-12-30"
+    disallowed_after: "2027-12-31"
+    coverage: category
+    schedule_source: "fail-closed: unparseable OpenSSH key treated as sub-384 class until identified; NIST Dec 30 2026 accelerated transition schedule (csrc.nist.gov/projects/crypto-transitions/timelines) + five-agency joint statement 2026-12-30; supersedes IR 8547 2030/2035"
+    schedule_announced: "2026-12-30"
+    replacement_candidates:
+      - {id: X25519MLKEM768, family: hybrid, note: "hybrid — secure if either half holds"}
+      - {id: ML-KEM-768, family: structured-lattice, note: "FIPS 203 default"}
+    swap_cost: config
+  - id: UNKNOWN-encrypted-key
+    family: classical
+    assumption: unknown key type
+    standard: none
+    status: deprecated
+    confidence: medium
+    confidence_source: "NIST Dec 30 2026 accelerated transition schedule (csrc.nist.gov/projects/crypto-transitions/timelines) + five-agency joint statement 2026-12-30; supersedes IR 8547 2030/2035"
+    confidence_date: "2026-12-30"
+    role: [signature, key-establishment]
+    deprecated_after: "2026-12-30"
+    disallowed_after: "2027-12-31"
+    coverage: category
+    schedule_source: "fail-closed: encrypted key treated as sub-384 class until identified; NIST Dec 30 2026 accelerated transition schedule (csrc.nist.gov/projects/crypto-transitions/timelines) + five-agency joint statement 2026-12-30; supersedes IR 8547 2030/2035"
+    schedule_announced: "2026-12-30"
+    replacement_candidates:
+      - {id: X25519MLKEM768, family: hybrid, note: "hybrid — secure if either half holds"}
+      - {id: ML-KEM-768, family: structured-lattice, note: "FIPS 203 default"}
+    swap_cost: config
