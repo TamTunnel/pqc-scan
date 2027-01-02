@@ -30,6 +30,18 @@
 
 <p><a href="https://github.com/TamTunnel/pqc-scan">Repository on GitHub</a> · Apache-2.0 · Go stdlib-only single static binary · read-only, offline by default</p>
 
+<h2>v1.4 — the December 30, 2026 NIST schedule</h2>
+<p>On December 30, 2026 NIST accelerated the post-quantum transition, superseding the old 2030/2035 dates. Sub-384-bit curves (P-256, Ed25519 named; X25519 and secp256k1 <em>category-covered</em>, not named in the primary documents) are <strong>deprecated now and disallowed for new use after 2027-12-31</strong>. RSA ≥2048, P-384, P-521 and Ed448 are deprecated after 2028-12-31 and disallowed after 2032-12-31. DSA signing is disallowed now. These dates bind federal systems; for the private sector they are <strong>guidance, not a mandate</strong> — force arrives via contracts, auditors, FIPS products and PCI DSS 12.3.3. Hybrid X25519MLKEM768 stays legitimate after classical disallowance. RSA is not broken.</p>
+<table>
+<tr><th>Class</th><th>Status now</th><th>Disallowed for new use after</th></tr>
+<tr><td>Sub-384 curves (P-256, Ed25519; X25519/secp256k1 category-covered)</td><td>deprecated</td><td>2027-12-31</td></tr>
+<tr><td>RSA ≥2048, P-384, P-521, Ed448</td><td>acceptable</td><td>2032-12-31 (deprecated after 2028-12-31)</td></tr>
+<tr><td>DSA signing</td><td>disallowed</td><td>now</td></tr>
+</table>
+<p>v1.4 makes <code>deprecated</code>/<code>disallowed</code> first-class everywhere: sub-384 findings score urgent/high with a days-to-disallowance countdown, every report carries a sub-384 burn-down count, and the watch alerts on schedule moves. Registry 2.1.0 is dual-signed Ed25519 + ML-DSA-65 (ML-DSA fingerprint <code>b139a21c579d769f…</code>), ML-DSA primary next cycle. New detection: secp256k1, Ed448/X448, DSA certs, ML-DSA/SLH-DSA usage, SSH public keys, config-file curve lists. Plus a PCI 12.3.3 / EO evidence export and a dry-run migration proposer.</p>
+<p>Dogfood: our own four identity/receipt repos (AgentCred, Vouchard, AgentArb, Crewwatch) carry 4, 2, 2 and 3 Ed25519 findings respectively — every one in the sub-384 burn-down. Kill criteria: fewer than 10 external CI adopters and zero remediation requests by 2027-03-15 stops Phase 2.</p>
+<div class="note">The demo video and the December 3 self-scan below predate v1.4; they are kept as the historical record, not re-labelled as current output.</div>
+
 <h2 id="video">Demo video</h2>
 <p>A real run of the built binary — a self-scan of its own repo, a CI check against its committed baseline, and a live probe of two hosts:</p>
 <video controls preload="metadata" src="pqc-scan-explainer.mp4">
