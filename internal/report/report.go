@@ -61,7 +61,7 @@ type counts struct {
 	Vulnerable         int // quantum-vulnerable + deprecated + disallowed
 	Deprecated         int
 	Disallowed         int
-	Sub384             int // deprecated/disallowed with disallowance <= 2027-12-31: the burn-down estate
+	Sub384             int // known sub-384 curves only (model.IsSub384BurnDown): DSA/RSA<2048/UNKNOWN excluded
 	Urgent             int // Mosca urgency=urgent
 	Hybrid             int
 	ApprovedPQC        int
@@ -97,7 +97,7 @@ func countFindings(r model.ScanResult) counts {
 		case "disallowed":
 			c.Disallowed++
 		}
-		if (f.Status == "deprecated" || f.Status == "disallowed") && f.DisallowedAfter != "" && f.DisallowedAfter <= "2027-12-31" {
+		if model.IsSub384BurnDown(f) {
 			c.Sub384++
 		}
 		switch f.Family {
@@ -307,7 +307,7 @@ func Markdown(result model.ScanResult) string {
 	}
 	fmt.Fprintf(&b, "- Findings: %d total, %d quantum-vulnerable/deprecated/disallowed (%d deprecated, %d disallowed), %d hybrid, %d approved post-quantum\n",
 		c.Total, c.Vulnerable, c.Deprecated, c.Disallowed, c.Hybrid, c.ApprovedPQC)
-	fmt.Fprintf(&b, "- **Sub-384 burn-down: %d finding(s) deprecated/disallowed with disallowance by 2027-12-31 — target zero by 2027-12-31.**\n", c.Sub384)
+	fmt.Fprintf(&b, "- **Sub-384 burn-down: %d known sub-384-curve finding(s) — target zero by 2027-12-31** (DSA, RSA <2048 and UNKNOWN-* are counted in deprecated/disallowed above, not here).\n", c.Sub384)
 	if result.ScoredAt != "" {
 		fmt.Fprintf(&b, "- Scored at: %s (countdowns are as of this date)\n", mdEscape(result.ScoredAt))
 	}

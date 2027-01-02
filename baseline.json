@@ -46,7 +46,7 @@
       "library": "crypto/ed25519",
       "call_site": "ed25519.PublicKey",
       "confidence": 0.9,
-      "evidence": "line 31: import crypto/ed25519 (import only); line 347: ed25519.PublicKey",
+      "evidence": "line 31: import crypto/ed25519 (import only); line 354: ed25519.PublicKey",
       "is_test": false,
       "family": "classical",
       "status": "deprecated",
@@ -64,7 +64,7 @@
       "library": "crypto/sha256",
       "call_site": "sha256.Sum256",
       "confidence": 0.9,
-      "evidence": "line 32: import crypto/sha256 (import only); line 676: sha256.Sum256",
+      "evidence": "line 32: import crypto/sha256 (import only); line 683: sha256.Sum256",
       "is_test": false,
       "family": "hash",
       "status": "sound"
@@ -97,7 +97,7 @@
       "library": "crypto/sha256",
       "call_site": "sha256.Sum256",
       "confidence": 0.9,
-      "evidence": "line 42: import crypto/sha256 (import only); line 1109: sha256.Sum256",
+      "evidence": "line 42: import crypto/sha256 (import only); line 1136: sha256.Sum256",
       "is_test": false,
       "family": "hash",
       "status": "sound"
@@ -151,23 +151,23 @@
       "status": "sound"
     },
     {
-      "id": "code|ECDH|internal/probe/chain.go|7",
+      "id": "code|ECDH-P256|internal/probe/chain.go|541",
       "source": "code",
-      "algorithm": "ECDH",
+      "algorithm": "ECDH-P256",
       "role": "key-establishment",
       "file": "internal/probe/chain.go",
-      "line": 7,
+      "line": 541,
       "library": "crypto/elliptic",
       "call_site": "elliptic.P256",
       "curve": "P-256",
       "confidence": 0.6,
-      "evidence": "line 7: import crypto/elliptic (import only); line 541: elliptic.P256; line 545: elliptic.P256",
+      "evidence": "line 541: elliptic.P256; line 545: elliptic.P256",
       "is_test": false,
       "family": "classical",
       "status": "deprecated",
       "deprecated_after": "2026-12-30",
       "disallowed_after": "2027-12-31",
-      "coverage": "category"
+      "coverage": "named"
     },
     {
       "id": "code|ECDSA-P256|internal/probe/chain.go|5",
@@ -224,23 +224,61 @@
       "coverage": "named"
     },
     {
-      "id": "code|ECDH|internal/probe/chain_test.go|7",
+      "id": "code|ECDH-P256|internal/probe/chain_test.go|101",
       "source": "code",
-      "algorithm": "ECDH",
+      "algorithm": "ECDH-P256",
       "role": "key-establishment",
       "file": "internal/probe/chain_test.go",
-      "line": 7,
+      "line": 101,
       "library": "crypto/elliptic",
-      "call_site": "elliptic.P384",
-      "curve": "P-384",
+      "call_site": "elliptic.P256",
+      "curve": "P-256",
       "confidence": 0.6,
-      "evidence": "line 7: import crypto/elliptic (import only); line 101: elliptic.P384; line 101: elliptic.P256; line 121: elliptic.P256; line 121: elliptic.P384; line 129: elliptic.P384; line 144: elliptic.P256; line 144: elliptic.P384; line 154: elliptic.P384; line 178: elliptic.P384; line 178: elliptic.P256; line 192: elliptic.P384; +57 more lines",
+      "evidence": "line 101: elliptic.P256; line 121: elliptic.P256; line 144: elliptic.P256; line 178: elliptic.P256; line 192: elliptic.P256; line 212: elliptic.P256; line 245: elliptic.P256; line 274: elliptic.P256; line 299: elliptic.P256; line 301: elliptic.P256; line 330: elliptic.P256; line 356: elliptic.P256; +11 more lines",
       "is_test": true,
       "family": "classical",
       "status": "deprecated",
       "deprecated_after": "2026-12-30",
       "disallowed_after": "2027-12-31",
-      "coverage": "category"
+      "coverage": "named"
+    },
+    {
+      "id": "code|ECDH-P384|internal/probe/chain_test.go|101",
+      "source": "code",
+      "algorithm": "ECDH-P384",
+      "role": "key-establishment",
+      "file": "internal/probe/chain_test.go",
+      "line": 101,
+      "library": "crypto/elliptic",
+      "call_site": "elliptic.P384",
+      "curve": "P-384",
+      "confidence": 0.6,
+      "evidence": "line 101: elliptic.P384; line 121: elliptic.P384; line 129: elliptic.P384; line 144: elliptic.P384; line 154: elliptic.P384; line 178: elliptic.P384; line 192: elliptic.P384; line 211: elliptic.P384; line 214: elliptic.P384; line 216: elliptic.P384; line 240: elliptic.P384; line 241: elliptic.P384; +32 more lines",
+      "is_test": true,
+      "family": "classical",
+      "status": "quantum-vulnerable",
+      "deprecated_after": "2028-12-31",
+      "disallowed_after": "2032-12-31",
+      "coverage": "named"
+    },
+    {
+      "id": "code|ECDH-P521|internal/probe/chain_test.go|593",
+      "source": "code",
+      "algorithm": "ECDH-P521",
+      "role": "key-establishment",
+      "file": "internal/probe/chain_test.go",
+      "line": 593,
+      "library": "crypto/elliptic",
+      "call_site": "elliptic.P521",
+      "curve": "P-521",
+      "confidence": 0.6,
+      "evidence": "line 593: elliptic.P521",
+      "is_test": true,
+      "family": "classical",
+      "status": "quantum-vulnerable",
+      "deprecated_after": "2028-12-31",
+      "disallowed_after": "2032-12-31",
+      "coverage": "named"
     },
     {
       "id": "code|ECDSA-P256|internal/probe/chain_test.go|5",
@@ -331,23 +369,42 @@
       "status": "approved"
     },
     {
-      "id": "code|ECDH|internal/probe/probe_test.go|6",
+      "id": "code|ECDH-P256|internal/probe/probe_test.go|345",
       "source": "code",
-      "algorithm": "ECDH",
+      "algorithm": "ECDH-P256",
       "role": "key-establishment",
       "file": "internal/probe/probe_test.go",
-      "line": 6,
-      "library": "crypto/elliptic",
+      "line": 345,
+      "library": "crypto/tls",
       "call_site": "tls.CurveP256",
       "curve": "P-256",
       "confidence": 0.6,
-      "evidence": "line 6: import crypto/elliptic (import only); line 345: tls.CurveP256; line 345: tls.CurveP384; line 505: tls.CurveP256; line 505: tls.CurveP384; line 511: tls.CurveP256",
+      "evidence": "line 345: tls.CurveP256; line 505: tls.CurveP256; line 511: tls.CurveP256",
       "is_test": true,
       "family": "classical",
       "status": "deprecated",
       "deprecated_after": "2026-12-30",
       "disallowed_after": "2027-12-31",
-      "coverage": "category"
+      "coverage": "named"
+    },
+    {
+      "id": "code|ECDH-P384|internal/probe/probe_test.go|345",
+      "source": "code",
+      "algorithm": "ECDH-P384",
+      "role": "key-establishment",
+      "file": "internal/probe/probe_test.go",
+      "line": 345,
+      "library": "crypto/tls",
+      "call_site": "tls.CurveP384",
+      "curve": "P-384",
+      "confidence": 0.6,
+      "evidence": "line 345: tls.CurveP384; line 505: tls.CurveP384",
+      "is_test": true,
+      "family": "classical",
+      "status": "quantum-vulnerable",
+      "deprecated_after": "2028-12-31",
+      "disallowed_after": "2032-12-31",
+      "coverage": "named"
     },
     {
       "id": "code|ECDSA-P256|internal/probe/probe_test.go|5",
@@ -491,7 +548,7 @@
       "library": "crypto/ed25519",
       "call_site": "ed25519.PublicKey",
       "confidence": 0.9,
-      "evidence": "line 4: import crypto/ed25519 (import only); line 39: ed25519.PublicKey; line 44: ed25519.PublicKeySize; line 45: ed25519.PublicKeySize; line 47: ed25519.PublicKey",
+      "evidence": "line 4: import crypto/ed25519 (import only); line 40: ed25519.PublicKey; line 45: ed25519.PublicKeySize; line 46: ed25519.PublicKeySize; line 48: ed25519.PublicKey",
       "is_test": false,
       "family": "classical",
       "status": "deprecated",
@@ -509,7 +566,7 @@
       "library": "v1.4-patterns",
       "call_site": "\"crypto/mldsa\"",
       "confidence": 0.95,
-      "evidence": "line 5: \"crypto/mldsa\"; line 76: mldsa.MLDSA65()",
+      "evidence": "line 5: \"crypto/mldsa\"; line 77: mldsa.MLDSA65()",
       "is_test": false,
       "family": "structured-lattice",
       "status": "approved"
@@ -557,7 +614,7 @@
       "library": "crypto/dsa",
       "call_site": "dsa.PublicKey",
       "confidence": 0.8,
-      "evidence": "line 6: import crypto/dsa (import only); line 367: dsa.PublicKey",
+      "evidence": "line 6: import crypto/dsa (import only); line 393: dsa.PublicKey",
       "is_test": false,
       "family": "classical",
       "status": "disallowed",
@@ -566,23 +623,61 @@
       "coverage": "named"
     },
     {
-      "id": "code|ECDH|internal/scanner/cert.go|7",
+      "id": "code|ECDH-P256|internal/scanner/cert.go|408",
       "source": "code",
-      "algorithm": "ECDH",
+      "algorithm": "ECDH-P256",
       "role": "key-establishment",
       "file": "internal/scanner/cert.go",
-      "line": 7,
+      "line": 408,
       "library": "crypto/ecdh",
       "call_site": "ecdh.P256",
       "curve": "P-256",
       "confidence": 0.7,
-      "evidence": "line 7: import crypto/ecdh (import only); line 382: ecdh.P256; line 384: ecdh.P384; line 386: ecdh.P521; line 660: ecdh.P256; line 662: ecdh.P384; line 664: ecdh.P521",
+      "evidence": "line 408: ecdh.P256; line 684: ecdh.P256",
       "is_test": false,
       "family": "classical",
       "status": "deprecated",
       "deprecated_after": "2026-12-30",
       "disallowed_after": "2027-12-31",
-      "coverage": "category"
+      "coverage": "named"
+    },
+    {
+      "id": "code|ECDH-P384|internal/scanner/cert.go|410",
+      "source": "code",
+      "algorithm": "ECDH-P384",
+      "role": "key-establishment",
+      "file": "internal/scanner/cert.go",
+      "line": 410,
+      "library": "crypto/ecdh",
+      "call_site": "ecdh.P384",
+      "curve": "P-384",
+      "confidence": 0.7,
+      "evidence": "line 410: ecdh.P384; line 686: ecdh.P384",
+      "is_test": false,
+      "family": "classical",
+      "status": "quantum-vulnerable",
+      "deprecated_after": "2028-12-31",
+      "disallowed_after": "2032-12-31",
+      "coverage": "named"
+    },
+    {
+      "id": "code|ECDH-P521|internal/scanner/cert.go|412",
+      "source": "code",
+      "algorithm": "ECDH-P521",
+      "role": "key-establishment",
+      "file": "internal/scanner/cert.go",
+      "line": 412,
+      "library": "crypto/ecdh",
+      "call_site": "ecdh.P521",
+      "curve": "P-521",
+      "confidence": 0.7,
+      "evidence": "line 412: ecdh.P521; line 688: ecdh.P521",
+      "is_test": false,
+      "family": "classical",
+      "status": "quantum-vulnerable",
+      "deprecated_after": "2028-12-31",
+      "disallowed_after": "2032-12-31",
+      "coverage": "named"
     },
     {
       "id": "code|ECDSA-P256|internal/scanner/cert.go|8",
@@ -594,7 +689,7 @@
       "library": "crypto/ecdsa",
       "call_site": "x509.ECDSAWithSHA1",
       "confidence": 0.9,
-      "evidence": "line 8: import crypto/ecdsa (import only); line 289: x509.ECDSAWithSHA1; line 308: x509.ECDSAWithSHA1; line 308: x509.ECDSAWithSHA256; line 333: ecdsa.PublicKey; line 355: ecdsa.PublicKey; line 635: ecdsa.PrivateKey",
+      "evidence": "line 8: import crypto/ecdsa (import only); line 299: x509.ECDSAWithSHA1; line 318: x509.ECDSAWithSHA1; line 318: x509.ECDSAWithSHA256; line 343: ecdsa.PublicKey; line 355: ecdsa.PublicKey; line 386: ecdsa.PublicKey; line 664: ecdsa.PrivateKey",
       "is_test": false,
       "family": "classical",
       "status": "deprecated",
@@ -603,16 +698,16 @@
       "coverage": "named"
     },
     {
-      "id": "code|ECDSA-P384|internal/scanner/cert.go|310",
+      "id": "code|ECDSA-P384|internal/scanner/cert.go|320",
       "source": "code",
       "algorithm": "ECDSA-P384",
       "role": "signature",
       "file": "internal/scanner/cert.go",
-      "line": 310,
+      "line": 320,
       "library": "crypto/x509",
       "call_site": "x509.ECDSAWithSHA384",
       "confidence": 0.9,
-      "evidence": "line 310: x509.ECDSAWithSHA384",
+      "evidence": "line 320: x509.ECDSAWithSHA384",
       "is_test": false,
       "family": "classical",
       "status": "quantum-vulnerable",
@@ -621,16 +716,16 @@
       "coverage": "named"
     },
     {
-      "id": "code|ECDSA-P521|internal/scanner/cert.go|312",
+      "id": "code|ECDSA-P521|internal/scanner/cert.go|322",
       "source": "code",
       "algorithm": "ECDSA-P521",
       "role": "signature",
       "file": "internal/scanner/cert.go",
-      "line": 312,
+      "line": 322,
       "library": "crypto/x509",
       "call_site": "x509.ECDSAWithSHA512",
       "confidence": 0.9,
-      "evidence": "line 312: x509.ECDSAWithSHA512",
+      "evidence": "line 322: x509.ECDSAWithSHA512",
       "is_test": false,
       "family": "classical",
       "status": "quantum-vulnerable",
@@ -648,7 +743,7 @@
       "library": "crypto/ed25519",
       "call_site": "x509.PureEd25519",
       "confidence": 0.9,
-      "evidence": "line 9: import crypto/ed25519 (import only); line 314: x509.PureEd25519; line 365: ed25519.PublicKey; line 645: ed25519.PrivateKey",
+      "evidence": "line 9: import crypto/ed25519 (import only); line 324: x509.PureEd25519; line 391: ed25519.PublicKey; line 669: ed25519.PrivateKey",
       "is_test": false,
       "family": "classical",
       "status": "deprecated",
@@ -657,16 +752,16 @@
       "coverage": "named"
     },
     {
-      "id": "code|MD5|internal/scanner/cert.go|286",
+      "id": "code|MD5|internal/scanner/cert.go|296",
       "source": "code",
       "algorithm": "MD5",
       "role": "hash",
       "file": "internal/scanner/cert.go",
-      "line": 286,
+      "line": 296,
       "library": "crypto/x509",
       "call_site": "x509.MD5WithRSA",
       "confidence": 0.9,
-      "evidence": "line 286: x509.MD5WithRSA; line 300: x509.MD5WithRSA",
+      "evidence": "line 296: x509.MD5WithRSA; line 310: x509.MD5WithRSA",
       "is_test": false,
       "family": "hash",
       "status": "broken"
@@ -696,7 +791,7 @@
       "library": "crypto/rsa",
       "call_site": "rsa.PublicKey",
       "confidence": 0.6,
-      "evidence": "line 11: import crypto/rsa (import only); line 301: rsa.PublicKey; line 350: rsa.PublicKey; line 630: rsa.PrivateKey",
+      "evidence": "line 11: import crypto/rsa (import only); line 311: rsa.PublicKey; line 381: rsa.PublicKey; line 659: rsa.PrivateKey",
       "is_test": false,
       "family": "classical",
       "status": "quantum-vulnerable",
@@ -705,16 +800,16 @@
       "coverage": "named"
     },
     {
-      "id": "code|RSA-2048|internal/scanner/cert.go|286",
+      "id": "code|RSA-2048|internal/scanner/cert.go|296",
       "source": "code",
       "algorithm": "RSA-2048",
       "role": "signature",
       "file": "internal/scanner/cert.go",
-      "line": 286,
+      "line": 296,
       "library": "crypto/x509",
       "call_site": "x509.MD5WithRSA",
       "confidence": 0.6,
-      "evidence": "line 286: x509.MD5WithRSA; line 289: x509.SHA1WithRSA; line 298: x509.SHA256WithRSA; line 298: x509.SHA384WithRSA; line 298: x509.SHA512WithRSA; line 299: x509.SHA256WithRSAPSS; line 299: x509.SHA384WithRSAPSS; line 299: x509.SHA512WithRSAPSS; line 300: x509.SHA1WithRSA; line 300: x509.MD5WithRSA",
+      "evidence": "line 296: x509.MD5WithRSA; line 299: x509.SHA1WithRSA; line 308: x509.SHA256WithRSA; line 308: x509.SHA384WithRSA; line 308: x509.SHA512WithRSA; line 309: x509.SHA256WithRSAPSS; line 309: x509.SHA384WithRSAPSS; line 309: x509.SHA512WithRSAPSS; line 310: x509.SHA1WithRSA; line 310: x509.MD5WithRSA",
       "is_test": false,
       "family": "classical",
       "status": "quantum-vulnerable",
@@ -723,16 +818,16 @@
       "coverage": "named"
     },
     {
-      "id": "code|SHA-1|internal/scanner/cert.go|289",
+      "id": "code|SHA-1|internal/scanner/cert.go|299",
       "source": "code",
       "algorithm": "SHA-1",
       "role": "hash",
       "file": "internal/scanner/cert.go",
-      "line": 289,
+      "line": 299,
       "library": "crypto/x509",
       "call_site": "x509.SHA1WithRSA",
       "confidence": 0.9,
-      "evidence": "line 289: x509.SHA1WithRSA; line 289: x509.ECDSAWithSHA1; line 300: x509.SHA1WithRSA; line 308: x509.ECDSAWithSHA1",
+      "evidence": "line 299: x509.SHA1WithRSA; line 299: x509.ECDSAWithSHA1; line 310: x509.SHA1WithRSA; line 318: x509.ECDSAWithSHA1",
       "is_test": false,
       "family": "hash",
       "status": "weak"
@@ -747,22 +842,22 @@
       "library": "crypto/sha256",
       "call_site": "sha256.Sum256",
       "confidence": 0.9,
-      "evidence": "line 12: import crypto/sha256 (import only); line 70: sha256.Sum256; line 169: sha256.Sum256; line 188: sha256.Sum256; line 198: sha256.Sum256; line 202: sha256.Sum256; line 248: sha256.Sum256; line 547: sha256.Sum256; line 595: sha256.Sum256; line 609: sha256.Sum256",
+      "evidence": "line 12: import crypto/sha256 (import only); line 77: sha256.Sum256; line 176: sha256.Sum256; line 197: sha256.Sum256; line 207: sha256.Sum256; line 211: sha256.Sum256; line 257: sha256.Sum256; line 573: sha256.Sum256; line 624: sha256.Sum256; line 638: sha256.Sum256; line 836: sha256.Sum256",
       "is_test": false,
       "family": "hash",
       "status": "sound"
     },
     {
-      "id": "code|X25519|internal/scanner/cert.go|380",
+      "id": "code|X25519|internal/scanner/cert.go|406",
       "source": "code",
       "algorithm": "X25519",
       "role": "key-establishment",
       "file": "internal/scanner/cert.go",
-      "line": 380,
+      "line": 406,
       "library": "crypto/ecdh",
       "call_site": "ecdh.X25519",
       "confidence": 0.9,
-      "evidence": "line 380: ecdh.X25519; line 658: ecdh.X25519",
+      "evidence": "line 406: ecdh.X25519; line 682: ecdh.X25519",
       "is_test": false,
       "family": "classical",
       "status": "deprecated",
@@ -905,22 +1000,22 @@
       "library": "crypto/sha256",
       "call_site": "sha256.Sum256",
       "confidence": 0.9,
-      "evidence": "line 19: import crypto/sha256 (import only); line 217: sha256.Sum256",
+      "evidence": "line 19: import crypto/sha256 (import only); line 360: sha256.Sum256",
       "is_test": false,
       "family": "hash",
       "status": "sound"
     },
     {
-      "id": "code|Ed25519|internal/scanner/detect_v14.go|50",
+      "id": "code|Ed25519|internal/scanner/detect_v14.go|60",
       "source": "code",
       "algorithm": "Ed25519",
       "role": "signature",
       "file": "internal/scanner/detect_v14.go",
-      "line": 50,
+      "line": 60,
       "library": "v1.4-patterns",
       "call_site": "@noble/curves/ed25519",
       "confidence": 0.85,
-      "evidence": "line 50: @noble/curves/ed25519",
+      "evidence": "line 60: @noble/curves/ed25519",
       "is_test": false,
       "family": "classical",
       "status": "deprecated",
@@ -1087,7 +1182,7 @@
       "reason": "CSPRNG has registry status \"sound\" — no quantum-vulnerable exposure"
     },
     {
-      "finding_id": "code|ECDH|internal/probe/chain.go|7",
+      "finding_id": "code|ECDH-P256|internal/probe/chain.go|541",
       "risk": "high",
       "urgency": "urgent",
       "data_lifetime_years": 10,
@@ -1096,8 +1191,8 @@
       "deprecated_after": "2026-12-30",
       "disallowed_after": "2027-12-31",
       "days_to_disallowance": 363,
-      "coverage": "category",
-      "reason": "URGENT: ECDH is deprecated now (deprecated after 2026-12-30, disallowed for new use after 2027-12-31 (category-covered by the Dec 30 wording (prime-field curves other than P-384/P-521), not named in the primary documents)) — 363 days to disallowance; migrate before disallowance; NIST dates bind federal systems; for the private sector this is guidance, not a mandate (force arrives via contracts, auditors, FIPS-validated products and PCI DSS 12.3.3); a classical component may remain one input to an approved hybrid (e.g. X25519MLKEM768 stays legitimate); standalone new key establishment is what ends"
+      "coverage": "named",
+      "reason": "URGENT: ECDH-P256 is deprecated now (deprecated after 2026-12-30, disallowed for new use after 2027-12-31 (named in the Dec 30, 2026 NIST schedule)) — 363 days to disallowance; migrate before disallowance; NIST dates bind federal systems; for the private sector this is guidance, not a mandate (force arrives via contracts, auditors, FIPS-validated products and PCI DSS 12.3.3); a classical component may remain one input to an approved hybrid (e.g. X25519MLKEM768 stays legitimate); standalone new key establishment is what ends"
     },
     {
       "finding_id": "code|ECDSA-P256|internal/probe/chain.go|5",
@@ -1138,7 +1233,7 @@
       "reason": "data lifetime 10y + migration 3y: data must stay safe until 2040-01-02, past the 2032-12-31 disallowance date (deprecated after 2028-12-31, disallowed for new use after 2032-12-31 (named in the Dec 30, 2026 NIST schedule)); NIST dates bind federal systems; for the private sector this is guidance, not a mandate (force arrives via contracts, auditors, FIPS-validated products and PCI DSS 12.3.3); a classical component may remain one input to an approved hybrid (e.g. X25519MLKEM768 stays legitimate); standalone new key establishment is what ends"
     },
     {
-      "finding_id": "code|ECDH|internal/probe/chain_test.go|7",
+      "finding_id": "code|ECDH-P256|internal/probe/chain_test.go|101",
       "risk": "high",
       "urgency": "urgent",
       "data_lifetime_years": 10,
@@ -1147,8 +1242,32 @@
       "deprecated_after": "2026-12-30",
       "disallowed_after": "2027-12-31",
       "days_to_disallowance": 363,
-      "coverage": "category",
-      "reason": "URGENT: ECDH is deprecated now (deprecated after 2026-12-30, disallowed for new use after 2027-12-31 (category-covered by the Dec 30 wording (prime-field curves other than P-384/P-521), not named in the primary documents)) — 363 days to disallowance; migrate before disallowance; NIST dates bind federal systems; for the private sector this is guidance, not a mandate (force arrives via contracts, auditors, FIPS-validated products and PCI DSS 12.3.3); a classical component may remain one input to an approved hybrid (e.g. X25519MLKEM768 stays legitimate); standalone new key establishment is what ends"
+      "coverage": "named",
+      "reason": "URGENT: ECDH-P256 is deprecated now (deprecated after 2026-12-30, disallowed for new use after 2027-12-31 (named in the Dec 30, 2026 NIST schedule)) — 363 days to disallowance; migrate before disallowance; NIST dates bind federal systems; for the private sector this is guidance, not a mandate (force arrives via contracts, auditors, FIPS-validated products and PCI DSS 12.3.3); a classical component may remain one input to an approved hybrid (e.g. X25519MLKEM768 stays legitimate); standalone new key establishment is what ends"
+    },
+    {
+      "finding_id": "code|ECDH-P384|internal/probe/chain_test.go|101",
+      "risk": "high",
+      "data_lifetime_years": 10,
+      "migration_years": 3,
+      "deadline": "2032-12-31",
+      "deprecated_after": "2028-12-31",
+      "disallowed_after": "2032-12-31",
+      "days_to_disallowance": 2190,
+      "coverage": "named",
+      "reason": "data lifetime 10y + migration 3y: data must stay safe until 2040-01-02, past the 2032-12-31 disallowance date (deprecated after 2028-12-31, disallowed for new use after 2032-12-31 (named in the Dec 30, 2026 NIST schedule)); NIST dates bind federal systems; for the private sector this is guidance, not a mandate (force arrives via contracts, auditors, FIPS-validated products and PCI DSS 12.3.3); a classical component may remain one input to an approved hybrid (e.g. X25519MLKEM768 stays legitimate); standalone new key establishment is what ends"
+    },
+    {
+      "finding_id": "code|ECDH-P521|internal/probe/chain_test.go|593",
+      "risk": "high",
+      "data_lifetime_years": 10,
+      "migration_years": 3,
+      "deadline": "2032-12-31",
+      "deprecated_after": "2028-12-31",
+      "disallowed_after": "2032-12-31",
+      "days_to_disallowance": 2190,
+      "coverage": "named",
+      "reason": "data lifetime 10y + migration 3y: data must stay safe until 2040-01-02, past the 2032-12-31 disallowance date (deprecated after 2028-12-31, disallowed for new use after 2032-12-31 (named in the Dec 30, 2026 NIST schedule)); NIST dates bind federal systems; for the private sector this is guidance, not a mandate (force arrives via contracts, auditors, FIPS-validated products and PCI DSS 12.3.3); a classical component may remain one input to an approved hybrid (e.g. X25519MLKEM768 stays legitimate); standalone new key establishment is what ends"
     },
     {
       "finding_id": "code|ECDSA-P256|internal/probe/chain_test.go|5",
@@ -1210,7 +1329,7 @@
       "reason": "X25519MLKEM768 has registry status \"approved\" — no quantum-vulnerable exposure"
     },
     {
-      "finding_id": "code|ECDH|internal/probe/probe_test.go|6",
+      "finding_id": "code|ECDH-P256|internal/probe/probe_test.go|345",
       "risk": "high",
       "urgency": "urgent",
       "data_lifetime_years": 10,
@@ -1219,8 +1338,20 @@
       "deprecated_after": "2026-12-30",
       "disallowed_after": "2027-12-31",
       "days_to_disallowance": 363,
-      "coverage": "category",
-      "reason": "URGENT: ECDH is deprecated now (deprecated after 2026-12-30, disallowed for new use after 2027-12-31 (category-covered by the Dec 30 wording (prime-field curves other than P-384/P-521), not named in the primary documents)) — 363 days to disallowance; migrate before disallowance; NIST dates bind federal systems; for the private sector this is guidance, not a mandate (force arrives via contracts, auditors, FIPS-validated products and PCI DSS 12.3.3); a classical component may remain one input to an approved hybrid (e.g. X25519MLKEM768 stays legitimate); standalone new key establishment is what ends"
+      "coverage": "named",
+      "reason": "URGENT: ECDH-P256 is deprecated now (deprecated after 2026-12-30, disallowed for new use after 2027-12-31 (named in the Dec 30, 2026 NIST schedule)) — 363 days to disallowance; migrate before disallowance; NIST dates bind federal systems; for the private sector this is guidance, not a mandate (force arrives via contracts, auditors, FIPS-validated products and PCI DSS 12.3.3); a classical component may remain one input to an approved hybrid (e.g. X25519MLKEM768 stays legitimate); standalone new key establishment is what ends"
+    },
+    {
+      "finding_id": "code|ECDH-P384|internal/probe/probe_test.go|345",
+      "risk": "high",
+      "data_lifetime_years": 10,
+      "migration_years": 3,
+      "deadline": "2032-12-31",
+      "deprecated_after": "2028-12-31",
+      "disallowed_after": "2032-12-31",
+      "days_to_disallowance": 2190,
+      "coverage": "named",
+      "reason": "data lifetime 10y + migration 3y: data must stay safe until 2040-01-02, past the 2032-12-31 disallowance date (deprecated after 2028-12-31, disallowed for new use after 2032-12-31 (named in the Dec 30, 2026 NIST schedule)); NIST dates bind federal systems; for the private sector this is guidance, not a mandate (force arrives via contracts, auditors, FIPS-validated products and PCI DSS 12.3.3); a classical component may remain one input to an approved hybrid (e.g. X25519MLKEM768 stays legitimate); standalone new key establishment is what ends"
     },
     {
       "finding_id": "code|ECDSA-P256|internal/probe/probe_test.go|5",
@@ -1362,7 +1493,7 @@
       "reason": "URGENT: DSA is disallowed for new use (deprecated after 2026-12-30, disallowed for new use after 2026-12-30 (named in the Dec 30, 2026 NIST schedule)); verifying/recomputing already-protected data is legacy use only; NIST dates bind federal systems; for the private sector this is guidance, not a mandate (force arrives via contracts, auditors, FIPS-validated products and PCI DSS 12.3.3); a classical component may remain one component of a dual signature; standalone new signatures are what end (verifying old signatures is legacy use)"
     },
     {
-      "finding_id": "code|ECDH|internal/scanner/cert.go|7",
+      "finding_id": "code|ECDH-P256|internal/scanner/cert.go|408",
       "risk": "high",
       "urgency": "urgent",
       "data_lifetime_years": 10,
@@ -1371,8 +1502,32 @@
       "deprecated_after": "2026-12-30",
       "disallowed_after": "2027-12-31",
       "days_to_disallowance": 363,
-      "coverage": "category",
-      "reason": "URGENT: ECDH is deprecated now (deprecated after 2026-12-30, disallowed for new use after 2027-12-31 (category-covered by the Dec 30 wording (prime-field curves other than P-384/P-521), not named in the primary documents)) — 363 days to disallowance; migrate before disallowance; NIST dates bind federal systems; for the private sector this is guidance, not a mandate (force arrives via contracts, auditors, FIPS-validated products and PCI DSS 12.3.3); a classical component may remain one input to an approved hybrid (e.g. X25519MLKEM768 stays legitimate); standalone new key establishment is what ends"
+      "coverage": "named",
+      "reason": "URGENT: ECDH-P256 is deprecated now (deprecated after 2026-12-30, disallowed for new use after 2027-12-31 (named in the Dec 30, 2026 NIST schedule)) — 363 days to disallowance; migrate before disallowance; NIST dates bind federal systems; for the private sector this is guidance, not a mandate (force arrives via contracts, auditors, FIPS-validated products and PCI DSS 12.3.3); a classical component may remain one input to an approved hybrid (e.g. X25519MLKEM768 stays legitimate); standalone new key establishment is what ends"
+    },
+    {
+      "finding_id": "code|ECDH-P384|internal/scanner/cert.go|410",
+      "risk": "high",
+      "data_lifetime_years": 10,
+      "migration_years": 3,
+      "deadline": "2032-12-31",
+      "deprecated_after": "2028-12-31",
+      "disallowed_after": "2032-12-31",
+      "days_to_disallowance": 2190,
+      "coverage": "named",
+      "reason": "data lifetime 10y + migration 3y: data must stay safe until 2040-01-02, past the 2032-12-31 disallowance date (deprecated after 2028-12-31, disallowed for new use after 2032-12-31 (named in the Dec 30, 2026 NIST schedule)); NIST dates bind federal systems; for the private sector this is guidance, not a mandate (force arrives via contracts, auditors, FIPS-validated products and PCI DSS 12.3.3); a classical component may remain one input to an approved hybrid (e.g. X25519MLKEM768 stays legitimate); standalone new key establishment is what ends"
+    },
+    {
+      "finding_id": "code|ECDH-P521|internal/scanner/cert.go|412",
+      "risk": "high",
+      "data_lifetime_years": 10,
+      "migration_years": 3,
+      "deadline": "2032-12-31",
+      "deprecated_after": "2028-12-31",
+      "disallowed_after": "2032-12-31",
+      "days_to_disallowance": 2190,
+      "coverage": "named",
+      "reason": "data lifetime 10y + migration 3y: data must stay safe until 2040-01-02, past the 2032-12-31 disallowance date (deprecated after 2028-12-31, disallowed for new use after 2032-12-31 (named in the Dec 30, 2026 NIST schedule)); NIST dates bind federal systems; for the private sector this is guidance, not a mandate (force arrives via contracts, auditors, FIPS-validated products and PCI DSS 12.3.3); a classical component may remain one input to an approved hybrid (e.g. X25519MLKEM768 stays legitimate); standalone new key establishment is what ends"
     },
     {
       "finding_id": "code|ECDSA-P256|internal/scanner/cert.go|8",
@@ -1388,7 +1543,7 @@
       "reason": "URGENT: ECDSA-P256 is deprecated now (deprecated after 2026-12-30, disallowed for new use after 2027-12-31 (named in the Dec 30, 2026 NIST schedule)) — 363 days to disallowance; migrate before disallowance; NIST dates bind federal systems; for the private sector this is guidance, not a mandate (force arrives via contracts, auditors, FIPS-validated products and PCI DSS 12.3.3); a classical component may remain one component of a dual signature; standalone new signatures are what end (verifying old signatures is legacy use)"
     },
     {
-      "finding_id": "code|ECDSA-P384|internal/scanner/cert.go|310",
+      "finding_id": "code|ECDSA-P384|internal/scanner/cert.go|320",
       "risk": "high",
       "data_lifetime_years": 10,
       "migration_years": 3,
@@ -1400,7 +1555,7 @@
       "reason": "data lifetime 10y + migration 3y: data must stay safe until 2040-01-02, past the 2032-12-31 disallowance date (deprecated after 2028-12-31, disallowed for new use after 2032-12-31 (named in the Dec 30, 2026 NIST schedule)); NIST dates bind federal systems; for the private sector this is guidance, not a mandate (force arrives via contracts, auditors, FIPS-validated products and PCI DSS 12.3.3); a classical component may remain one component of a dual signature; standalone new signatures are what end (verifying old signatures is legacy use)"
     },
     {
-      "finding_id": "code|ECDSA-P521|internal/scanner/cert.go|312",
+      "finding_id": "code|ECDSA-P521|internal/scanner/cert.go|322",
       "risk": "high",
       "data_lifetime_years": 10,
       "migration_years": 3,
@@ -1425,7 +1580,7 @@
       "reason": "URGENT: Ed25519 is deprecated now (deprecated after 2026-12-30, disallowed for new use after 2027-12-31 (named in the Dec 30, 2026 NIST schedule)) — 363 days to disallowance; migrate before disallowance; NIST dates bind federal systems; for the private sector this is guidance, not a mandate (force arrives via contracts, auditors, FIPS-validated products and PCI DSS 12.3.3); a classical component may remain one component of a dual signature; standalone new signatures are what end (verifying old signatures is legacy use)"
     },
     {
-      "finding_id": "code|MD5|internal/scanner/cert.go|286",
+      "finding_id": "code|MD5|internal/scanner/cert.go|296",
       "risk": "high",
       "urgency": "urgent",
       "data_lifetime_years": 10,
@@ -1454,7 +1609,7 @@
       "reason": "data lifetime 10y + migration 3y: data must stay safe until 2040-01-02, past the 2032-12-31 disallowance date (deprecated after 2028-12-31, disallowed for new use after 2032-12-31 (named in the Dec 30, 2026 NIST schedule)); NIST dates bind federal systems; for the private sector this is guidance, not a mandate (force arrives via contracts, auditors, FIPS-validated products and PCI DSS 12.3.3); a classical component may remain one input to an approved hybrid (e.g. X25519MLKEM768 stays legitimate); standalone new key establishment is what ends"
     },
     {
-      "finding_id": "code|RSA-2048|internal/scanner/cert.go|286",
+      "finding_id": "code|RSA-2048|internal/scanner/cert.go|296",
       "risk": "high",
       "data_lifetime_years": 10,
       "migration_years": 3,
@@ -1466,7 +1621,7 @@
       "reason": "data lifetime 10y + migration 3y: data must stay safe until 2040-01-02, past the 2032-12-31 disallowance date (deprecated after 2028-12-31, disallowed for new use after 2032-12-31 (named in the Dec 30, 2026 NIST schedule)); NIST dates bind federal systems; for the private sector this is guidance, not a mandate (force arrives via contracts, auditors, FIPS-validated products and PCI DSS 12.3.3); a classical component may remain one component of a dual signature; standalone new signatures are what end (verifying old signatures is legacy use)"
     },
     {
-      "finding_id": "code|SHA-1|internal/scanner/cert.go|289",
+      "finding_id": "code|SHA-1|internal/scanner/cert.go|299",
       "risk": "medium",
       "data_lifetime_years": 10,
       "migration_years": 3,
@@ -1482,7 +1637,7 @@
       "reason": "SHA-256 has registry status \"sound\" — no quantum-vulnerable exposure"
     },
     {
-      "finding_id": "code|X25519|internal/scanner/cert.go|380",
+      "finding_id": "code|X25519|internal/scanner/cert.go|406",
       "risk": "high",
       "urgency": "urgent",
       "data_lifetime_years": 10,
@@ -1585,7 +1740,7 @@
       "reason": "SHA-256 has registry status \"sound\" — no quantum-vulnerable exposure"
     },
     {
-      "finding_id": "code|Ed25519|internal/scanner/detect_v14.go|50",
+      "finding_id": "code|Ed25519|internal/scanner/detect_v14.go|60",
       "risk": "high",
       "urgency": "urgent",
       "data_lifetime_years": 10,
@@ -1642,7 +1797,7 @@
     "fallback_presence": 20,
     "swap_path": 20,
     "vendor_hsm_lock": 10,
-    "reason": "family_concentration 0/25: KEX 100% on one family (hybrid); signatures 100% on one family (structured-lattice); hybrid_coverage 0/25: no probe data — hybrid coverage unknown; fallback_presence 20/20: a hybrid algorithm is present alongside a classical fallback in the same role; swap_path 20/20: swap cost across 58 finding(s): 1 code, 57 config; vendor_hsm_lock 10/10: no vendor/HSM-locked findings; total capped at 40: quantum-vulnerable/deprecated/disallowed findings are present"
+    "reason": "family_concentration 0/25: KEX 100% on one family (hybrid); signatures 100% on one family (structured-lattice); hybrid_coverage 0/25: no probe data — hybrid coverage unknown; fallback_presence 20/20: a hybrid algorithm is present alongside a classical fallback in the same role; swap_path 20/20: swap cost across 63 finding(s): 1 code, 62 config; vendor_hsm_lock 10/10: no vendor/HSM-locked findings; total capped at 40: quantum-vulnerable/deprecated/disallowed findings are present"
   },
   "plan": {
     "waves": [
@@ -1651,13 +1806,13 @@
         "title": "KEX hybrid first",
         "entries": [
           {
-            "finding_id": "code|ECDH|internal/probe/chain.go|7",
+            "finding_id": "code|ECDH-P256|internal/probe/chain.go|541",
             "action": "migrate KEX to X25519MLKEM768 (hybrid)",
             "config_change": "enable X25519MLKEM768 for TLS key exchange; keep the classical fallback enabled",
             "probe_command": "pqc scan internal/probe/chain.go",
             "rollback": "remove X25519MLKEM768 from the offered groups (e.g. GODEBUG=tlsmlkem=0 for Go services); re-probe to confirm the classical fallback",
             "time_to_swap": "minutes",
-            "note": "mosca risk high; deprecated now; disallowed for new use after 2027-12-31 (category-covered, not named); classical component may remain inside an approved hybrid (X25519MLKEM768 legitimate)"
+            "note": "mosca risk high; deprecated now; disallowed for new use after 2027-12-31; classical component may remain inside an approved hybrid (X25519MLKEM768 legitimate)"
           },
           {
             "finding_id": "code|RSA-2048|internal/probe/chain.go|8",
@@ -1669,13 +1824,31 @@
             "note": "mosca risk high; disallowed for new use after 2032-12-31; classical component may remain inside an approved hybrid (X25519MLKEM768 legitimate)"
           },
           {
-            "finding_id": "code|ECDH|internal/probe/chain_test.go|7",
+            "finding_id": "code|ECDH-P256|internal/probe/chain_test.go|101",
             "action": "migrate KEX to X25519MLKEM768 (hybrid)",
             "config_change": "enable X25519MLKEM768 for TLS key exchange; keep the classical fallback enabled",
             "probe_command": "pqc scan internal/probe/chain_test.go",
             "rollback": "remove X25519MLKEM768 from the offered groups (e.g. GODEBUG=tlsmlkem=0 for Go services); re-probe to confirm the classical fallback",
             "time_to_swap": "minutes",
-            "note": "mosca risk high; deprecated now; disallowed for new use after 2027-12-31 (category-covered, not named); classical component may remain inside an approved hybrid (X25519MLKEM768 legitimate)"
+            "note": "mosca risk high; deprecated now; disallowed for new use after 2027-12-31; classical component may remain inside an approved hybrid (X25519MLKEM768 legitimate)"
+          },
+          {
+            "finding_id": "code|ECDH-P384|internal/probe/chain_test.go|101",
+            "action": "migrate KEX to X25519MLKEM768 (hybrid)",
+            "config_change": "enable X25519MLKEM768 for TLS key exchange; keep the classical fallback enabled",
+            "probe_command": "pqc scan internal/probe/chain_test.go",
+            "rollback": "remove X25519MLKEM768 from the offered groups (e.g. GODEBUG=tlsmlkem=0 for Go services); re-probe to confirm the classical fallback",
+            "time_to_swap": "minutes",
+            "note": "mosca risk high; disallowed for new use after 2032-12-31; classical component may remain inside an approved hybrid (X25519MLKEM768 legitimate)"
+          },
+          {
+            "finding_id": "code|ECDH-P521|internal/probe/chain_test.go|593",
+            "action": "migrate KEX to X25519MLKEM768 (hybrid)",
+            "config_change": "enable X25519MLKEM768 for TLS key exchange; keep the classical fallback enabled",
+            "probe_command": "pqc scan internal/probe/chain_test.go",
+            "rollback": "remove X25519MLKEM768 from the offered groups (e.g. GODEBUG=tlsmlkem=0 for Go services); re-probe to confirm the classical fallback",
+            "time_to_swap": "minutes",
+            "note": "mosca risk high; disallowed for new use after 2032-12-31; classical component may remain inside an approved hybrid (X25519MLKEM768 legitimate)"
           },
           {
             "finding_id": "code|RSA-2048|internal/probe/chain_test.go|9",
@@ -1696,13 +1869,22 @@
             "note": "mosca risk high; deprecated now; disallowed for new use after 2027-12-31 (category-covered, not named); classical component may remain inside an approved hybrid (X25519MLKEM768 legitimate)"
           },
           {
-            "finding_id": "code|ECDH|internal/probe/probe_test.go|6",
+            "finding_id": "code|ECDH-P256|internal/probe/probe_test.go|345",
             "action": "migrate KEX to X25519MLKEM768 (hybrid)",
             "config_change": "enable X25519MLKEM768 for TLS key exchange; keep the classical fallback enabled",
             "probe_command": "pqc scan internal/probe/probe_test.go",
             "rollback": "remove X25519MLKEM768 from the offered groups (e.g. GODEBUG=tlsmlkem=0 for Go services); re-probe to confirm the classical fallback",
             "time_to_swap": "minutes",
-            "note": "mosca risk high; deprecated now; disallowed for new use after 2027-12-31 (category-covered, not named); classical component may remain inside an approved hybrid (X25519MLKEM768 legitimate)"
+            "note": "mosca risk high; deprecated now; disallowed for new use after 2027-12-31; classical component may remain inside an approved hybrid (X25519MLKEM768 legitimate)"
+          },
+          {
+            "finding_id": "code|ECDH-P384|internal/probe/probe_test.go|345",
+            "action": "migrate KEX to X25519MLKEM768 (hybrid)",
+            "config_change": "enable X25519MLKEM768 for TLS key exchange; keep the classical fallback enabled",
+            "probe_command": "pqc scan internal/probe/probe_test.go",
+            "rollback": "remove X25519MLKEM768 from the offered groups (e.g. GODEBUG=tlsmlkem=0 for Go services); re-probe to confirm the classical fallback",
+            "time_to_swap": "minutes",
+            "note": "mosca risk high; disallowed for new use after 2032-12-31; classical component may remain inside an approved hybrid (X25519MLKEM768 legitimate)"
           },
           {
             "finding_id": "code|X25519|internal/probe/probe_test.go|170",
@@ -1714,13 +1896,31 @@
             "note": "mosca risk high; deprecated now; disallowed for new use after 2027-12-31 (category-covered, not named); classical component may remain inside an approved hybrid (X25519MLKEM768 legitimate)"
           },
           {
-            "finding_id": "code|ECDH|internal/scanner/cert.go|7",
+            "finding_id": "code|ECDH-P256|internal/scanner/cert.go|408",
             "action": "migrate KEX to X25519MLKEM768 (hybrid)",
             "config_change": "enable X25519MLKEM768 for TLS key exchange; keep the classical fallback enabled",
             "probe_command": "pqc scan internal/scanner/cert.go",
             "rollback": "remove X25519MLKEM768 from the offered groups (e.g. GODEBUG=tlsmlkem=0 for Go services); re-probe to confirm the classical fallback",
             "time_to_swap": "minutes",
-            "note": "mosca risk high; deprecated now; disallowed for new use after 2027-12-31 (category-covered, not named); classical component may remain inside an approved hybrid (X25519MLKEM768 legitimate)"
+            "note": "mosca risk high; deprecated now; disallowed for new use after 2027-12-31; classical component may remain inside an approved hybrid (X25519MLKEM768 legitimate)"
+          },
+          {
+            "finding_id": "code|ECDH-P384|internal/scanner/cert.go|410",
+            "action": "migrate KEX to X25519MLKEM768 (hybrid)",
+            "config_change": "enable X25519MLKEM768 for TLS key exchange; keep the classical fallback enabled",
+            "probe_command": "pqc scan internal/scanner/cert.go",
+            "rollback": "remove X25519MLKEM768 from the offered groups (e.g. GODEBUG=tlsmlkem=0 for Go services); re-probe to confirm the classical fallback",
+            "time_to_swap": "minutes",
+            "note": "mosca risk high; disallowed for new use after 2032-12-31; classical component may remain inside an approved hybrid (X25519MLKEM768 legitimate)"
+          },
+          {
+            "finding_id": "code|ECDH-P521|internal/scanner/cert.go|412",
+            "action": "migrate KEX to X25519MLKEM768 (hybrid)",
+            "config_change": "enable X25519MLKEM768 for TLS key exchange; keep the classical fallback enabled",
+            "probe_command": "pqc scan internal/scanner/cert.go",
+            "rollback": "remove X25519MLKEM768 from the offered groups (e.g. GODEBUG=tlsmlkem=0 for Go services); re-probe to confirm the classical fallback",
+            "time_to_swap": "minutes",
+            "note": "mosca risk high; disallowed for new use after 2032-12-31; classical component may remain inside an approved hybrid (X25519MLKEM768 legitimate)"
           },
           {
             "finding_id": "code|RSA-2048|internal/scanner/cert.go|11",
@@ -1732,7 +1932,7 @@
             "note": "mosca risk high; disallowed for new use after 2032-12-31; classical component may remain inside an approved hybrid (X25519MLKEM768 legitimate)"
           },
           {
-            "finding_id": "code|X25519|internal/scanner/cert.go|380",
+            "finding_id": "code|X25519|internal/scanner/cert.go|406",
             "action": "migrate KEX to X25519MLKEM768 (hybrid)",
             "config_change": "enable X25519MLKEM768 for TLS key exchange; keep the classical fallback enabled",
             "probe_command": "pqc scan internal/scanner/cert.go",
@@ -1764,6 +1964,24 @@
         "number": 2,
         "title": "Signatures composite/dual second",
         "entries": [
+          {
+            "finding_id": "code|RSA-2048|internal/scanner/cert.go|296",
+            "action": "migrate signatures to X25519MLKEM768 + classical (composite/dual)",
+            "config_change": "issue dual signatures (X25519MLKEM768 + classical) where supported; verify relying parties accept composite before cutover",
+            "probe_command": "pqc scan internal/scanner/cert.go",
+            "rollback": "retain classical signatures until the new signatures verify in production; re-issue classically if verification fails",
+            "time_to_swap": "minutes",
+            "note": "no role-matched replacement in registry — verify before use; composite preferred: a member of the replacement family is weakened in the registry; disallowed for new use after 2032-12-31; classical component may remain in a dual signature, verifying old signatures is legacy use"
+          },
+          {
+            "finding_id": "code|RSA-2048|internal/scanner/cert_test.go|75",
+            "action": "migrate signatures to X25519MLKEM768 + classical (composite/dual)",
+            "config_change": "issue dual signatures (X25519MLKEM768 + classical) where supported; verify relying parties accept composite before cutover",
+            "probe_command": "pqc scan internal/scanner/cert_test.go",
+            "rollback": "retain classical signatures until the new signatures verify in production; re-issue classically if verification fails",
+            "time_to_swap": "minutes",
+            "note": "no role-matched replacement in registry — verify before use; composite preferred: a member of the replacement family is weakened in the registry; disallowed for new use after 2032-12-31; classical component may remain in a dual signature, verifying old signatures is legacy use"
+          },
           {
             "finding_id": "code|Ed25519|cmd/pqc/run_registry_test.go|4",
             "action": "migrate signatures to ML-DSA-65",
@@ -1900,7 +2118,7 @@
             "note": "mosca risk high; deprecated now; disallowed for new use after 2027-12-31; classical component may remain in a dual signature, verifying old signatures is legacy use"
           },
           {
-            "finding_id": "code|ECDSA-P384|internal/scanner/cert.go|310",
+            "finding_id": "code|ECDSA-P384|internal/scanner/cert.go|320",
             "action": "migrate signatures to ML-DSA-87",
             "config_change": "issue/accept ML-DSA-87 signatures; verify relying parties accept them before cutover",
             "probe_command": "pqc scan internal/scanner/cert.go",
@@ -1909,7 +2127,7 @@
             "note": "mosca risk high; disallowed for new use after 2032-12-31; classical component may remain in a dual signature, verifying old signatures is legacy use"
           },
           {
-            "finding_id": "code|ECDSA-P521|internal/scanner/cert.go|312",
+            "finding_id": "code|ECDSA-P521|internal/scanner/cert.go|322",
             "action": "migrate signatures to ML-DSA-87",
             "config_change": "issue/accept ML-DSA-87 signatures; verify relying parties accept them before cutover",
             "probe_command": "pqc scan internal/scanner/cert.go",
@@ -1925,15 +2143,6 @@
             "rollback": "retain classical signatures until the new signatures verify in production; re-issue classically if verification fails",
             "time_to_swap": "minutes",
             "note": "mosca risk high; deprecated now; disallowed for new use after 2027-12-31; classical component may remain in a dual signature, verifying old signatures is legacy use"
-          },
-          {
-            "finding_id": "code|RSA-2048|internal/scanner/cert.go|286",
-            "action": "migrate signatures to X25519MLKEM768",
-            "config_change": "issue/accept X25519MLKEM768 signatures; verify relying parties accept them before cutover",
-            "probe_command": "pqc scan internal/scanner/cert.go",
-            "rollback": "retain classical signatures until the new signatures verify in production; re-issue classically if verification fails",
-            "time_to_swap": "minutes",
-            "note": "no role-matched replacement in registry — verify before use; mosca risk high; disallowed for new use after 2032-12-31; classical component may remain in a dual signature, verifying old signatures is legacy use"
           },
           {
             "finding_id": "code|ECDSA-P256|internal/scanner/cert_test.go|5",
@@ -1963,16 +2172,7 @@
             "note": "mosca risk high; deprecated now; disallowed for new use after 2027-12-31; classical component may remain in a dual signature, verifying old signatures is legacy use"
           },
           {
-            "finding_id": "code|RSA-2048|internal/scanner/cert_test.go|75",
-            "action": "migrate signatures to X25519MLKEM768",
-            "config_change": "issue/accept X25519MLKEM768 signatures; verify relying parties accept them before cutover",
-            "probe_command": "pqc scan internal/scanner/cert_test.go",
-            "rollback": "retain classical signatures until the new signatures verify in production; re-issue classically if verification fails",
-            "time_to_swap": "minutes",
-            "note": "no role-matched replacement in registry — verify before use; mosca risk high; disallowed for new use after 2032-12-31; classical component may remain in a dual signature, verifying old signatures is legacy use"
-          },
-          {
-            "finding_id": "code|Ed25519|internal/scanner/detect_v14.go|50",
+            "finding_id": "code|Ed25519|internal/scanner/detect_v14.go|60",
             "action": "migrate signatures to ML-DSA-65",
             "config_change": "issue/accept ML-DSA-65 signatures; verify relying parties accept them before cutover",
             "probe_command": "pqc scan internal/scanner/detect_v14.go",
@@ -2005,7 +2205,7 @@
             "note": "agility 40/100; single-family concentrated: true; backup family hash-based differs from the primary path"
           },
           {
-            "finding_id": "code|ECDH|internal/probe/chain.go|7",
+            "finding_id": "code|ECDH-P256|internal/probe/chain.go|541",
             "action": "add HQC-256 as a watched second-family backup for key-establishment (diversification)",
             "config_change": "record HQC-256 as a backup in the crypto inventory; enable in lab/canary only — not the default",
             "probe_command": "pqc scan internal/probe/chain.go",
@@ -2047,7 +2247,7 @@
             "note": "v1 does not issue signatures or re-sign firmware — audit only"
           },
           {
-            "finding_id": "code|ECDSA-P384|internal/scanner/cert.go|310",
+            "finding_id": "code|ECDSA-P384|internal/scanner/cert.go|320",
             "action": "audit code/firmware signing uses of ECDSA-P384; schedule re-signing once the registry carries a stateful hash-based signing entry",
             "config_change": "add a code-signing inventory step to CI; retain existing signatures until re-signing is scheduled",
             "probe_command": "pqc scan internal/scanner/cert.go",
@@ -2056,7 +2256,7 @@
             "note": "v1 does not issue signatures or re-sign firmware — audit only"
           },
           {
-            "finding_id": "code|ECDSA-P521|internal/scanner/cert.go|312",
+            "finding_id": "code|ECDSA-P521|internal/scanner/cert.go|322",
             "action": "audit code/firmware signing uses of ECDSA-P521; schedule re-signing once the registry carries a stateful hash-based signing entry",
             "config_change": "add a code-signing inventory step to CI; retain existing signatures until re-signing is scheduled",
             "probe_command": "pqc scan internal/scanner/cert.go",
@@ -2065,7 +2265,7 @@
             "note": "v1 does not issue signatures or re-sign firmware — audit only"
           },
           {
-            "finding_id": "code|RSA-2048|internal/scanner/cert.go|286",
+            "finding_id": "code|RSA-2048|internal/scanner/cert.go|296",
             "action": "audit code/firmware signing uses of RSA-2048; schedule re-signing once the registry carries a stateful hash-based signing entry",
             "config_change": "add a code-signing inventory step to CI; retain existing signatures until re-signing is scheduled",
             "probe_command": "pqc scan internal/scanner/cert.go",
@@ -2097,7 +2297,7 @@
   "skipped_dirs": [
     {
       "dir": ".git",
-      "files": 495
+      "files": 572
     }
   ]
 }

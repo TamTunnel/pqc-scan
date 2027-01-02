@@ -20,6 +20,7 @@ directly:
 | Sub-384-bit curves: P-224, P-256, Ed25519 (named); X25519, secp256k1 (category-covered, see below) | **deprecated now** | **2027-12-31** |
 | RSA ≥2048, P-384, P-521, Ed448 | acceptable | deprecated after 2028-12-31, disallowed after 2032-12-31 |
 | DSA signing; FIPS 186-parameter FFDH/MQV | **disallowed now** | — |
+| Safe-prime FFDH ≥2048 (`ffdhe2048`–`ffdhe8192`, `diffie-hellman-group14/16/18`) | acceptable through 2028 (`DH-FFDHE`) | deprecated after 2028-12-31, disallowed after 2032-12-31 |
 | RSA <2048 | disallowed | — |
 
 Honest scope, because the dates are easy to oversell:
@@ -37,9 +38,17 @@ Honest scope, because the dates are easy to oversell:
   than P-384 or P-521". Findings for them say exactly that.
 - **Hybrid stays legitimate.** A classical component may remain one
   input to an approved hybrid or dual signature after disallowance:
-  X25519MLKEM768 does not become non-compliant in 2028. Standalone
-  new key establishment and new signatures are what end; verifying
-  old signatures is legacy use.
+  X25519MLKEM768 does not become non-compliant in 2028, and OpenSSH's
+  `sntrup761x25519-sha512@openssh.com` is reported as the PQ hybrid
+  it is (`SNTRUP761X25519`), never as standalone deprecated X25519.
+  Standalone new key establishment and new signatures are what end;
+  verifying old signatures is legacy use.
+- **Unknown means unknown.** An `UNKNOWN-rsa`/`UNKNOWN-ecdsa`/
+  unidentified key carries no schedule date and no named/category
+  coverage — its size or curve is unknown, so a 2027 disallowance
+  would be invented. It is quantum-vulnerable and gated until
+  identified; only X25519 and secp256k1 ever carry the prime-field
+  category phrase (never DH, generic ECDH, X448 or `UNKNOWN-*`).
 - **RSA is not broken**, and nothing here claims any system is
   "quantum-safe" after migrating.
 
@@ -47,8 +56,10 @@ What v1.4 does with the schedule: `deprecated`/`disallowed` are
 first-class statuses everywhere (a sub-384 finding scores
 **urgent/high with a days-to-disallowance countdown**, never
 medium — flipping status must raise urgency, not drop it); every
-report carries an estate **sub-384 burn-down count** (findings that
-must reach zero by 2027-12-31); the watch raises a
+report carries an estate **sub-384 burn-down count** (known
+sub-384-curve findings that must reach zero by 2027-12-31; DSA,
+RSA <2048 and `UNKNOWN-*` are counted as deprecated/disallowed,
+not in the burn-down); the watch raises a
 `schedule-change` alert when a deprecation/disallowance date is
 newly stated or moves earlier; and the registry feed is now
 **dual-signed Ed25519 + ML-DSA-65** (ML-DSA public fingerprint
@@ -56,8 +67,17 @@ newly stated or moves earlier; and the registry feed is now
 next cycle — Ed25519 itself is disallowed for new signatures after
 2027-12-31, including ours. Pre-v1.4 binaries refuse the 2.1.0
 feed loudly (unknown schema fields + `min_binary_version`) instead
-of silently mis-scoring it. New detection: secp256k1 as its own ID
-(never P-256), Ed448/X448, DSA certificates, ML-DSA/SLH-DSA usage,
+of silently mis-scoring it. **Upgrading to v1.4 requires a
+re-scan:** a pre-v1.4 `scan.json` (e.g. v1.3 under registry 2.0.3)
+has no `scored_at`/schedule fields, so `pqc watch` cannot verify it
+byte-for-byte and refuses with a re-scan message — that refusal
+does not mean the scan file was edited. Re-run `pqc scan` once
+under v1.4/registry 2.1.0, then watch verifies transitions from
+the new baseline. New detection: secp256k1 as its own ID
+(never P-256), P-224/sect283k1 constructors, Ed448/X448 including
+Ed448 and secp256k1 certificates and keys (identified by algorithm
+OID where Go's x509 cannot parse them), DSA certificates,
+ML-DSA/SLH-DSA usage,
 SSH public keys (`*.pub`, `authorized_keys`, `known_hosts`), and
 config-file curve lists (nginx/Apache/OpenSSL/sshd_config/YAML/
 Dockerfile directive lines). New outputs: a PCI DSS 12.3.3 / EO
@@ -194,7 +214,10 @@ Three commands, no daemon, no server, no SaaS. The schedule is yours
   registry through the same load-time re-verification `watch` uses
   (signature, key binding, hash chain) against `--verify-key` or the
   embedded key, and refuses a store older than the registry version
-  the stored scan was scored under.
+  the stored scan was scored under. Days-to-disallowance countdowns
+  stay anchored at the stored scan's `scored_at` (not the rescore
+  day); the anchor is printed and recorded as `countdown_anchor`
+  in `rescore-diff.json`.
 - **`pqc watch --scan scan.json [--state dir]`** — one-shot check:
   re-score against the active registry, compare with the last
   recorded state, write an alert file if something material moved.

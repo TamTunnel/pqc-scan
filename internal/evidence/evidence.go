@@ -64,7 +64,7 @@ func Build(r model.ScanResult) Export {
 	var order []string
 	burn := 0
 	for _, f := range r.Findings {
-		if (f.Status == "deprecated" || f.Status == "disallowed") && f.DisallowedAfter != "" && f.DisallowedAfter <= "2027-12-31" {
+		if model.IsSub384BurnDown(f) {
 			burn++
 		}
 		key := f.Algorithm + "|" + f.Role

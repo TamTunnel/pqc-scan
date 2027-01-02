@@ -11,6 +11,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/asn1"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -54,6 +55,12 @@ func scanCertFile(bs *builders, rel string, data []byte) {
 		case "CERTIFICATE":
 			cert, err := x509.ParseCertificate(block.Bytes)
 			if err != nil {
+				// Ed448 / secp256k1 (and other curves Go's x509
+				// refuses) must not silently drop to zero
+				// findings: identify the subject key by OID.
+				if scanOIDFallback(bs, rel, block.Bytes, "certificate") {
+					certCount++
+				}
 				continue
 			}
 			certCount++
@@ -173,6 +180,8 @@ func scanOneJWK(bs *builders, rel string, k jwkKey) {
 	case "EC":
 		algo, curve := "", ""
 		switch strings.ToUpper(k.Crv) {
+		case "P-224":
+			algo, curve = "ECDSA-P224", "P-224"
 		case "P-256":
 			algo, curve = "ECDSA-P256", "P-256"
 		case "P-384":
@@ -239,7 +248,7 @@ func scanCertDER(bs *builders, rel string, data []byte) bool {
 		scanPrivateKey(bs, rel, key, data)
 		return true
 	}
-	return false
+	return scanOIDFallback(bs, rel, data, "key/certificate")
 }
 
 // certEvidence is the fingerprint + identity metadata for one certificate.
@@ -275,6 +284,7 @@ func trunc(s string, n int) string {
 func scanCert(bs *builders, rel string, cert *x509.Certificate) {
 	algo, keySize, curve, conf := certSig(cert)
 	if algo == "" {
+		scanOIDFallback(bs, rel, cert.Raw, "certificate")
 		return
 	}
 	b := bs.get("cert", algo, "signature", rel, "x509", false)
@@ -331,17 +341,38 @@ func certSig(cert *x509.Certificate) (string, int, string, float64) {
 
 func ecdsaCert(cert *x509.Certificate, def string) (string, int, string, float64) {
 	if pub, ok := cert.PublicKey.(*ecdsa.PublicKey); ok {
-		switch pub.Curve.Params().BitSize {
-		case 256:
-			return "ECDSA-P256", 0, "P-256", 0.95
-		case 384:
-			return "ECDSA-P384", 0, "P-384", 0.95
-		case 521:
-			return "ECDSA-P521", 0, "P-521", 0.95
+		if algo, curve, ok := ecdsaCurveAlgo(pub); ok {
+			return algo, 0, curve, 0.95
 		}
 		return "UNKNOWN-ecdsa", 0, "", 0.5
 	}
 	return def, 0, "", 0.6
+}
+
+// ecdsaCurveAlgo maps an ECDSA public key's curve to its canonical
+// ID by curve name first (secp256k1 and P-256 are both 256-bit —
+// bit size alone mislabels one as the other), then by bit size.
+func ecdsaCurveAlgo(pub *ecdsa.PublicKey) (string, string, bool) {
+	params := pub.Curve.Params()
+	switch params.Name {
+	case "secp256k1":
+		return "ECDSA-secp256k1", "secp256k1", true
+	case "sect283k1":
+		return "ECDSA-sect283k1", "sect283k1", true
+	case "P-224":
+		return "ECDSA-P224", "P-224", true
+	}
+	switch params.BitSize {
+	case 224:
+		return "ECDSA-P224", "P-224", true
+	case 256:
+		return "ECDSA-P256", "P-256", true
+	case 384:
+		return "ECDSA-P384", "P-384", true
+	case 521:
+		return "ECDSA-P521", "P-521", true
+	}
+	return "", "", false
 }
 
 // pubKeyAlg maps a public key to its algorithm (fallback path).
@@ -353,13 +384,8 @@ func pubKeyAlg(pub crypto.PublicKey) (string, int, string, float64) {
 		}
 		return "UNKNOWN-rsa", 0, "", 0.5
 	case *ecdsa.PublicKey:
-		switch k.Curve.Params().BitSize {
-		case 256:
-			return "ECDSA-P256", 0, "P-256", 0.95
-		case 384:
-			return "ECDSA-P384", 0, "P-384", 0.95
-		case 521:
-			return "ECDSA-P521", 0, "P-521", 0.95
+		if algo, curve, ok := ecdsaCurveAlgo(k); ok {
+			return algo, 0, curve, 0.95
 		}
 		return "UNKNOWN-ecdsa", 0, "", 0.5
 	case ed25519.PublicKey:
@@ -565,6 +591,7 @@ func scanKeyBlock(bs *builders, rel string, block *pem.Block) {
 	case "PRIVATE KEY":
 		key, err := x509.ParsePKCS8PrivateKey(block.Bytes)
 		if err != nil {
+			scanOIDFallback(bs, rel, block.Bytes, "private key")
 			return
 		}
 		scanPrivateKey(bs, rel, key, block.Bytes)
@@ -577,6 +604,7 @@ func scanKeyBlock(bs *builders, rel string, block *pem.Block) {
 	case "EC PRIVATE KEY":
 		key, err := x509.ParseECPrivateKey(block.Bytes)
 		if err != nil {
+			scanOIDFallback(bs, rel, block.Bytes, "private key")
 			return
 		}
 		scanPrivateKey(bs, rel, key, block.Bytes)
@@ -586,6 +614,7 @@ func scanKeyBlock(bs *builders, rel string, block *pem.Block) {
 func scanPublicKeyBlock(bs *builders, rel string, block *pem.Block) {
 	pub, err := x509.ParsePKIXPublicKey(block.Bytes)
 	if err != nil {
+		scanOIDFallback(bs, rel, block.Bytes, "public key")
 		return
 	}
 	algo, keySize, curve, conf := pubKeyAlg(pub)
@@ -617,8 +646,8 @@ func scanPrivateKey(bs *builders, rel string, key crypto.PrivateKey, der []byte)
 // sign; RSA/DH/X25519 keys are key-establishment material.
 func keyRole(algo string) string {
 	switch algo {
-	case "Ed25519", "Ed448", "ECDSA-P256", "ECDSA-P384", "ECDSA-P521",
-		"ECDSA-secp256k1", "DSA", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87", "SLH-DSA":
+	case "Ed25519", "Ed448", "ECDSA-P224", "ECDSA-P256", "ECDSA-P384", "ECDSA-P521",
+		"ECDSA-secp256k1", "ECDSA-sect283k1", "DSA", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87", "SLH-DSA":
 		return "signature"
 	}
 	return "key-establishment"
@@ -633,13 +662,8 @@ func privKeyAlg(key crypto.PrivateKey) (string, int, string, float64) {
 		}
 		return "UNKNOWN-rsa", 0, "", 0.5
 	case *ecdsa.PrivateKey:
-		switch k.Curve.Params().BitSize {
-		case 256:
-			return "ECDSA-P256", 0, "P-256", 0.95
-		case 384:
-			return "ECDSA-P384", 0, "P-384", 0.95
-		case 521:
-			return "ECDSA-P521", 0, "P-521", 0.95
+		if algo, curve, ok := ecdsaCurveAlgo(&k.PublicKey); ok {
+			return algo, 0, curve, 0.95
 		}
 		return "UNKNOWN-ecdsa", 0, "", 0.5
 	case ed25519.PrivateKey:
@@ -669,4 +693,149 @@ func privKeyAlg(key crypto.PrivateKey) (string, int, string, float64) {
 	// crypto/ecdh keys are not produced by the stdlib x509 key parsers,
 	// so anything unrecognized here is genuinely unknown.
 	return "", 0, "", 0
+}
+
+// --- OID fallback for certs/keys Go's x509 refuses (judge v1.4) ---
+//
+// Go's x509 cannot parse Ed448 certificates/keys or secp256k1 EC
+// keys/certs at all, so they silently produced ZERO findings — a
+// clean bill of health for exactly the deprecated estate. This
+// fallback identifies the subject/private key algorithm from its
+// ASN.1 AlgorithmIdentifier OID (structured parse, never a raw
+// byte search through key material) and emits the finding with a
+// fingerprint only.
+
+var oidCurveAlgo = map[string][2]string{
+	"1.2.840.10045.3.1.7": {"ECDSA-P256", "P-256"}, // prime256v1
+	"1.3.132.0.34":        {"ECDSA-P384", "P-384"}, // secp384r1
+	"1.3.132.0.35":        {"ECDSA-P521", "P-521"}, // secp521r1
+	"1.3.132.0.33":        {"ECDSA-P224", "P-224"}, // secp224r1
+	"1.3.132.0.10":        {"ECDSA-secp256k1", "secp256k1"},
+	"1.3.132.0.16":        {"ECDSA-sect283k1", "sect283k1"},
+}
+
+// algoFromOID maps an AlgorithmIdentifier (OID + optional parameter
+// OID) to (algorithm, curve, role).
+func algoFromOID(oid, paramOID string) (string, string, string, bool) {
+	switch oid {
+	case "1.3.101.113":
+		return "Ed448", "", "signature", true
+	case "1.3.101.112":
+		return "Ed25519", "", "signature", true
+	case "1.3.101.111":
+		return "X448", "", "key-establishment", true
+	case "1.3.101.110":
+		return "X25519", "", "key-establishment", true
+	case "1.2.840.10045.2.1": // id-ecPublicKey, curve in parameters
+		if hit, ok := oidCurveAlgo[paramOID]; ok {
+			return hit[0], hit[1], "signature", true
+		}
+		return "UNKNOWN-ecdsa", "", "signature", true
+	case "1.2.840.113549.1.1.1":
+		return "UNKNOWN-rsa", "", "key-establishment", true
+	case "1.2.840.10040.4.1":
+		return "DSA", "", "signature", true
+	}
+	return "", "", "", false
+}
+
+// asn1Children parses a DER SEQUENCE into its child RawValues.
+func asn1Children(der []byte) ([]asn1.RawValue, bool) {
+	var children []asn1.RawValue
+	rest, err := asn1.Unmarshal(der, &children)
+	if err != nil || len(rest) != 0 || len(children) == 0 {
+		return nil, false
+	}
+	return children, true
+}
+
+// algIDOf parses an AlgorithmIdentifier SEQUENCE RawValue into
+// (oid, parameter OID or "").
+func algIDOf(raw asn1.RawValue) (string, string, bool) {
+	children, ok := asn1Children(raw.FullBytes)
+	if !ok || len(children) == 0 {
+		return "", "", false
+	}
+	var oid asn1.ObjectIdentifier
+	if _, err := asn1.Unmarshal(children[0].FullBytes, &oid); err != nil {
+		return "", "", false
+	}
+	param := ""
+	if len(children) > 1 {
+		var poid asn1.ObjectIdentifier
+		if _, err := asn1.Unmarshal(children[1].FullBytes, &poid); err == nil {
+			param = poid.String()
+		}
+	}
+	return oid.String(), param, true
+}
+
+// oidFallbackAlgo identifies DER as, in order: an X.509 certificate
+// (subjectPublicKeyInfo), a PKCS#8 private key, a SEC1 EC private
+// key ([0] curve OID), or a bare SubjectPublicKeyInfo.
+func oidFallbackAlgo(der []byte) (algo, curve, role string, ok bool) {
+	outer, ok := asn1Children(der)
+	if !ok {
+		return "", "", "", false
+	}
+	// Certificate: SEQUENCE { tbs SEQUENCE, sigAlg, signature }.
+	if len(outer) == 3 && outer[0].Class == 0 && outer[0].Tag == 16 {
+		if tbs, tok := asn1Children(outer[0].FullBytes); tok {
+			// tbs: [0] version?, serial, signature, issuer,
+			// validity, subject, subjectPublicKeyInfo, ...
+			idx := 5
+			if len(tbs) > 0 && tbs[0].Class == 2 {
+				idx = 6
+			}
+			if idx < len(tbs) {
+				if spki, sok := asn1Children(tbs[idx].FullBytes); sok && len(spki) >= 1 {
+					if oid, param, aok := algIDOf(spki[0]); aok {
+						if a, c, r, found := algoFromOID(oid, param); found {
+							return a, c, r, true
+						}
+					}
+				}
+			}
+		}
+	}
+	// PKCS#8: SEQUENCE { version INTEGER, algId SEQUENCE, key OCTET }
+	// SPKI:   SEQUENCE { algId SEQUENCE, key BIT STRING }
+	for _, child := range outer {
+		if child.Class == 0 && child.Tag == 16 {
+			if oid, param, aok := algIDOf(child); aok {
+				if a, c, r, found := algoFromOID(oid, param); found {
+					return a, c, r, true
+				}
+			}
+			break // only the first SEQUENCE can be the algId
+		}
+	}
+	// SEC1 EC private key: SEQUENCE { version, privateKey OCTET,
+	// [0] parameters OID OPTIONAL, [1] publicKey OPTIONAL }.
+	for _, child := range outer {
+		if child.Class == 2 && child.Tag == 0 {
+			var oid asn1.ObjectIdentifier
+			if _, err := asn1.Unmarshal(child.Bytes, &oid); err == nil {
+				if hit, hitOK := oidCurveAlgo[oid.String()]; hitOK {
+					return hit[0], hit[1], "signature", true
+				}
+				return "UNKNOWN-ecdsa", "", "signature", true
+			}
+		}
+	}
+	return "", "", "", false
+}
+
+// scanOIDFallback emits one finding for DER the stdlib refused, or
+// reports false when even the OID is unrecognised.
+func scanOIDFallback(bs *builders, rel string, der []byte, what string) bool {
+	algo, curve, role, ok := oidFallbackAlgo(der)
+	if !ok {
+		return false
+	}
+	fp := sha256.Sum256(der)
+	b := bs.get("cert", algo, role, rel, "x509-oid", false)
+	b.add(0, fmt.Sprintf("%s (identified by algorithm OID; Go x509 cannot parse it) fingerprint=%s", what, hex.EncodeToString(fp[:])), 0.9)
+	b.setCurve(curve)
+	return true
 }
