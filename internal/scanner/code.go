@@ -20,6 +20,7 @@ func scanCodeFile(bs *builders, path, rel string, data []byte) {
 	default: // .js .ts .tsx .jsx
 		scanJSFile(bs, rel, data, test)
 	}
+	scanV14Patterns(bs, rel, data, test)
 }
 
 // ---------------------------------------------------------------------------
@@ -298,7 +299,7 @@ func goImportAlgo(path string) (string, string) {
 	case "crypto/mlkem":
 		return "ML-KEM-768", "key-establishment"
 	case "crypto/dsa":
-		return "UNKNOWN-dsa", "signature"
+		return "DSA", "signature"
 	case "golang.org/x/crypto/bcrypt":
 		return "bcrypt", "password-hash"
 	case "golang.org/x/crypto/curve25519":
@@ -661,7 +662,7 @@ func (s *goFileScan) visitSelector(sel *ast.SelectorExpr) {
 			s.emit("ML-KEM-768", "key-establishment", pkg, sym, line, 0.6)
 		}
 	case "crypto/dsa":
-		s.emit("UNKNOWN-dsa", "signature", pkg, sym, line, 0.5)
+		s.emit("DSA", "signature", pkg, sym, line, 0.8)
 	default:
 		if strings.HasPrefix(pkg, "golang.org/x/crypto/") {
 			s.visitXCrypto(pkg, name, sym, line)
@@ -1843,7 +1844,7 @@ func scanJSFile(bs *builders, rel string, data []byte, test bool) {
 			case name == "dh":
 				add("DH", "key-establishment", "node:crypto", "generateKeyPair(dh)", ln, 0.8)
 			case name == "dsa":
-				add("UNKNOWN-dsa", "signature", "node:crypto", "generateKeyPair(dsa)", ln, 0.5)
+				add("DSA", "signature", "node:crypto", "generateKeyPair(dsa)", ln, 0.8)
 			}
 		}
 		if jsECDH.MatchString(line) {

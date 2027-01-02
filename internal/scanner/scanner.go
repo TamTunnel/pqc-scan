@@ -233,12 +233,15 @@ const (
 	kindCode scanKind = 1 << iota
 	kindCert
 	kindManifest
+	kindConfig // nginx/Apache/OpenSSL/sshd/YAML/Dockerfile (v1.4)
+	kindSSH    // *.pub, authorized_keys, known_hosts (v1.4)
 )
 
 // looksLikeKeyFile reports whether an extensionless file plausibly
 // holds a private key: ~/.ssh/id_rsa, ssh_host_rsa_key, and friends
 // have no extension, and ssh-keygen's default OpenSSH keys live there
-// (judge M3). Public-key files (authorized_keys, *.pub) are not keys.
+// (judge M3). Public-key files (authorized_keys, *.pub) are routed
+// to the SSH public-key scanner instead (v1.4).
 // Filename routing alone is not enough: a purpose-named key
 // (~/.ssh/mykey, ~/.ssh/work_ed25519) matches none of these patterns
 // and was silently invisible (judge r2 M1). scanWalk therefore also
@@ -275,9 +278,30 @@ func kindOf(path, rel string) scanKind {
 	if looksLikeKeyFile(rel) {
 		k |= kindCert
 	}
-	switch strings.ToLower(filepath.Base(path)) {
+	base := strings.ToLower(filepath.Base(path))
+	switch base {
 	case "go.mod", "requirements.txt", "pyproject.toml", "package.json":
 		k |= kindManifest
+	case "authorized_keys", "known_hosts":
+		k |= kindSSH
+	case "nginx.conf", "apache2.conf", "httpd.conf", "openssl.cnf",
+		"sshd_config", "ssh_config", "dockerfile":
+		k |= kindConfig
+	}
+	if strings.HasPrefix(base, "dockerfile.") || strings.HasSuffix(base, ".dockerfile") {
+		k |= kindConfig
+	}
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".pub":
+		k |= kindSSH
+	case ".conf", ".cnf", ".yaml", ".yml":
+		// Config scanning reads only directive lines, so a
+		// general YAML/conf file yields findings only where it
+		// actually pins curves/algorithms. Registry YAML is
+		// data about algorithms, not a TLS config: excluded.
+		if base != "algorithms.yaml" && base != "registry.yaml" && !strings.HasPrefix(base, "registry-") {
+			k |= kindConfig
+		}
 	}
 	return k
 }
@@ -457,6 +481,12 @@ func dispatchFile(bs *builders, path, rel string, data []byte, kind scanKind) {
 	if kind&kindManifest != 0 {
 		scanManifestFile(bs, strings.ToLower(filepath.Base(path)), rel, data)
 	}
+	if kind&kindConfig != 0 {
+		scanConfigFile(bs, rel, data)
+	}
+	if kind&kindSSH != 0 {
+		scanSSHPublicKeyFile(bs, rel, data)
+	}
 }
 
 // scanAllKinds runs the walk for the given kinds and returns builders
@@ -511,7 +541,8 @@ func ScanManifests(root string) ([]model.Finding, error) {
 	return bs.findings(), nil
 }
 
-// Scan runs the code, cert, and manifest scanners and dedupes by finding ID.
+// Scan runs the code, cert, manifest, config and SSH public-key
+// scanners and dedupes by finding ID.
 func Scan(root string) ([]model.Finding, error) {
 	findings, _, _, err := ScanDetailed(root, false)
 	return findings, err
@@ -523,7 +554,7 @@ func Scan(root string) ([]model.Finding, error) {
 // When includeAll is true, node_modules/ and dist/ are scanned too;
 // otherwise they are skipped (but recorded with file counts).
 func ScanDetailed(root string, includeAll bool) ([]model.Finding, []model.SkippedFile, []model.SkippedDir, error) {
-	bs, skipped, skippedDirs, err := scanAllKinds(root, kindCode|kindCert|kindManifest, includeAll)
+	bs, skipped, skippedDirs, err := scanAllKinds(root, kindCode|kindCert|kindManifest|kindConfig|kindSSH, includeAll)
 	if err != nil {
 		return []model.Finding{}, skipped, skippedDirs, err
 	}
